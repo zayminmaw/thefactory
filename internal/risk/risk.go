@@ -106,13 +106,21 @@ func Evaluate(cfg config.Project, in DiffInput) (string, []string) {
 	return tier, reasons
 }
 
+// CleanPath normalizes a repo-relative path from a plan; "" means none.
+func CleanPath(f string) string {
+	f = path.Clean(strings.TrimPrefix(strings.TrimSpace(f), "./"))
+	if f == "." {
+		return ""
+	}
+	return f
+}
+
 // EvaluatePlan applies the path and file-count rules to the files a plan
 // says it will touch (line counts are unknown before code exists).
 func EvaluatePlan(cfg config.Project, files []string, baseTop map[string]bool) (string, []string) {
 	var fs []gitx.FileStat
 	for _, f := range files {
-		f = path.Clean(strings.TrimPrefix(strings.TrimSpace(f), "./"))
-		if f != "" && f != "." {
+		if f = CleanPath(f); f != "" {
 			fs = append(fs, gitx.FileStat{Path: f, Status: "M"})
 		}
 	}

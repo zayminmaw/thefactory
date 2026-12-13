@@ -9,7 +9,7 @@
 | `acceptance_criteria` | id, card\_id, ac\_key (`AC-1`), given, when, then, locked |
 | `card_events` | id, card\_id, from\_column, to\_column, actor (human, role, system), reason, at |
 | `thread_messages` | id, card\_id, author (human or role), body, kind (question, answer, note), at |
-| `runs` | id, card\_id, role, backend, model, attempt, status, exit\_code, started\_at, ended\_at, cost\_estimate\_usd, session\_id |
+| `runs` | id, card\_id, role, backend, model, attempt, status (running, succeeded, failed, cancelled, stalled, rate\_limited), exit\_code, started\_at, ended\_at, cost\_estimate\_usd, session\_id |
 | `run_events` | run\_id, seq, type, payload (compressed JSON) |
 | `artifacts` | id, card\_id, run\_id, kind (plan, review, ci\_log, playwright\_report, changelog, contract\_tests), path or blob, sha256 |
 | `gates` | id, card\_id, kind, status (open, approved, rejected), decided\_by, decided\_at, note |

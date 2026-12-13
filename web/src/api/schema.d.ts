@@ -903,7 +903,7 @@ export interface components {
             model: string;
             attempt: number;
             /** @enum {string} */
-            status: "running" | "succeeded" | "failed" | "cancelled" | "stalled";
+            status: "running" | "succeeded" | "failed" | "cancelled" | "stalled" | "rate_limited";
             exit_code: number | null;
             error: string;
             num_turns: number;

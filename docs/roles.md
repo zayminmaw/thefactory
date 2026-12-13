@@ -1,13 +1,13 @@
 # Agent roles
 
-Each role is a **blueprint**: fixed steps around one agent step. Each agent step is a fresh CLI session started with a role skill (`/factory-<role>`), a context pack file, and a tool allowlist. No role can see another role's transcript; roles share only files.
+Each role is a **blueprint**: fixed steps around one agent step. Each agent step is a fresh CLI session (one exception: a run stopped by a usage limit is resumed by the same role, see board.md) started with a role skill (`/factory-<role>`), a context pack file, and a tool allowlist. No role can see another role's transcript; roles share only files.
 
 ## Core pipeline
 
 | # | Role | Input (context pack) | Output | Tools allowed | Model tier | Fixed steps around it |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Spec Checker | Card text, AC, repo summary | `spec.json`: pass, or a list of questions | Read-only | Small | Before: lint the card (has AC, has type). After: post questions to the thread and move the card to Needs you |
-| 2 | Planner | Card, AC, repo, `.factory/memory/` | `plan.md` (steps, files touched, test plan, risk tier with reasons) | Read-only + write `plan.md` | Strong | After: compute the rule-based tier; final tier = max(planner, rules) |
+| 2 | Planner | Card, AC, repo, `.factory/memory/` | `plan.md` (steps, files touched, test plan, risk tier with reasons) | Read-only + write `plan.md` | Strong | After: compute the rule-based tier; final tier = max(planner, rules); add unfinished cards whose plans touch the same files to `blocked_by` |
 | 3 | Implementer | Card, AC, `plan.md`, contract tests | Commits on `factory/<card-id>` | Edit, Bash in worktree | Mid | Before: create worktree, run setup hook. After: check protected paths, run local CI |
 | 4 | Fixer | CI failure log (trimmed), diff, `plan.md` | One fix commit per try | Edit, Bash in worktree | Mid | Loop: run CI → Fixer → CI, max 3 tries. Stop early if the same failure signature repeats twice |
 | 5 | Reviewer | Card, AC, `plan.md`, diff vs base, CI summary. **Not** the implementer's transcript or notes | `review.json`: pass/fail, findings with file, line, severity, AC id | Read-only + run tests | Strong, ideally the other vendor | After: fail → findings go back to the Implementer, max 2 rounds |

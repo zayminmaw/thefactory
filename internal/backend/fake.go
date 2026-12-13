@@ -58,6 +58,9 @@ func (f *Fake) Run(ctx context.Context, spec RunSpec) (<-chan Event, error) {
 			res = fakeDefault(spec, f.Runner)
 		}
 		ch <- Event{Kind: EvText, Text: fmt.Sprintf("[fake %s] %s", spec.Skill, res.Text), TurnCount: 1}
+		if res.RateLimited {
+			ch <- Event{Kind: EvRateLimit, Text: res.Error} // as the real adapters report it
+		}
 		ch <- Event{Kind: EvResult, Result: res}
 	}()
 	return ch, nil

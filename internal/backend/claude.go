@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -96,8 +97,9 @@ func (c *Claude) Run(ctx context.Context, spec RunSpec) (<-chan Event, error) {
 // claudeParser reads stream-json lines: system/init, system/api_retry,
 // rate_limit_event, assistant, user, result.
 type claudeParser struct {
-	msgIDs map[string]bool
-	result *Result
+	msgIDs    map[string]bool
+	result    *Result
+	sessionID string // from system/init, kept for a run that ends without a result
 }
 
 type claudeLine struct {
@@ -143,6 +145,7 @@ func (p *claudeParser) Parse(line []byte) []Event {
 	case "system":
 		switch l.Subtype {
 		case "init":
+			p.sessionID = l.SessionID
 			return []Event{{Kind: EvInit, Model: l.Model, Skills: l.Skills, Raw: raw}}
 		case "api_retry":
 			ev := Event{Kind: EvRetry, Text: fmt.Sprintf("API retry %d: %s", l.Attempt, strings.Trim(string(l.Error), `"`)), Raw: raw}
@@ -206,6 +209,16 @@ func (p *claudeParser) Parse(line []byte) []Event {
 			r.Error = cmp.Or(strings.Join(parts, ": "), "failed")
 		}
 		p.result = &r
+		// A plan's usage limit can arrive only as the result text, sometimes
+		// with its reset time: "Claude AI usage limit reached|1765000000".
+		if !r.OK && isRateLimit(l.Result) {
+			r.RateLimited = true
+			ev := Event{Kind: EvRateLimit, Text: truncate(l.Result, 300), Raw: raw}
+			if _, at, ok := strings.Cut(l.Result, "|"); ok {
+				ev.ResetAt, _ = strconv.ParseInt(strings.TrimSpace(at), 10, 64)
+			}
+			return []Event{ev}
+		}
 		return nil
 	}
 	return nil
@@ -217,9 +230,10 @@ func (p *claudeParser) Finish(exitCode int, stderr string) Result {
 		if stderr != "" {
 			msg += ": " + truncate(stderr, 1000)
 		}
-		return Result{Error: msg, NumTurns: p.turns()}
+		return Result{Error: msg, NumTurns: p.turns(), SessionID: p.sessionID}
 	}
 	r := *p.result
+	r.SessionID = cmp.Or(r.SessionID, p.sessionID)
 	if exitCode != 0 && r.OK {
 		r.OK = false
 		r.Error = fmt.Sprintf("exit code %d", exitCode)

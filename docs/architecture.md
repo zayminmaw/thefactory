@@ -53,6 +53,6 @@ Types are shared by generating a TypeScript client from an OpenAPI spec. Suggest
 | Agent runs at once, per backend | 2 | Anthropic's plan limits assume ordinary individual use |
 | Build-stage runs at once | 2 | Each one runs CI and a preview, which use CPU and RAM |
 | Read-only roles (spec check, plan, review) | Share the backend cap | Same subscription |
-| Rate-limit response | Pause that backend; cards wait in place | Claude's stream emits `system/api_retry` events with `error: rate_limit` |
+| Rate-limit response | Pause that backend until the reset (5 minutes when the CLI gives no time); cards wait in place; the stopped run's session is resumed (see board.md) | Claude's stream emits `rate_limit_event`, `system/api_retry` with `error: rate_limit`, or a usage-limit `result`; Codex reports it in an error message |
 
 All limits are set in the factory-wide settings file, not the project's `factory.yaml`. The UI shows each backend's state (ready, busy, rate-limited, signed out).

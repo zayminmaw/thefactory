@@ -159,9 +159,28 @@
 }
 
 @layer components {
-  /* Agent-written markdown. */
+  /* Agent-written markdown. Colors come from --md-* so a background can
+     restyle every element by setting the variables. */
   .markdown {
-    @apply text-sm leading-relaxed text-ink break-words;
+    --md-fg: var(--color-ink);
+    --md-muted: var(--color-ink-muted);
+    --md-link: var(--color-accent);
+    --md-code-bg: var(--color-subtle);
+    --md-pre-bg: var(--color-sunken);
+    --md-border: var(--color-line);
+    --md-border-strong: var(--color-line-strong);
+    @apply text-sm leading-relaxed break-words;
+    color: var(--md-fg);
+  }
+  /* On an accent background (the user's chat bubble). */
+  .markdown-on-accent {
+    --md-fg: var(--color-accent-ink);
+    --md-muted: var(--color-accent-ink);
+    --md-link: var(--color-accent-ink);
+    --md-code-bg: color-mix(in oklab, var(--color-accent-ink) 15%, transparent);
+    --md-pre-bg: color-mix(in oklab, var(--color-accent-ink) 10%, transparent);
+    --md-border: color-mix(in oklab, var(--color-accent-ink) 25%, transparent);
+    --md-border-strong: color-mix(in oklab, var(--color-accent-ink) 30%, transparent);
   }
   .markdown > :first-child {
     @apply mt-0;
@@ -181,7 +200,7 @@
   .markdown h2,
   .markdown h3,
   .markdown h4 {
-    @apply mt-4 mb-1.5 font-semibold text-ink;
+    @apply mt-4 mb-1.5 font-semibold;
   }
   .markdown h1 {
     @apply text-lg;
@@ -203,29 +222,41 @@
     @apply my-0.5;
   }
   .markdown a {
-    @apply text-accent underline decoration-accent/30 underline-offset-2 hover:decoration-accent;
+    @apply underline underline-offset-2;
+    color: var(--md-link);
+    text-decoration-color: color-mix(in oklab, var(--md-link) 30%, transparent);
+  }
+  .markdown a:hover {
+    text-decoration-color: var(--md-link);
   }
   .markdown code {
-    @apply rounded bg-subtle px-1 py-px font-mono text-[12px];
+    @apply rounded px-1 py-px font-mono text-[12px];
+    background: var(--md-code-bg);
   }
   .markdown pre {
-    @apply overflow-auto rounded-lg border border-line bg-sunken p-3 text-[12px] leading-relaxed;
+    @apply overflow-auto rounded-lg border p-3 text-[12px] leading-relaxed;
+    border-color: var(--md-border);
+    background: var(--md-pre-bg);
   }
   .markdown pre code {
     @apply bg-transparent p-0;
   }
   .markdown blockquote {
-    @apply border-l-2 border-line-strong pl-3 text-ink-muted;
+    @apply border-l-2 pl-3;
+    border-color: var(--md-border-strong);
+    color: var(--md-muted);
   }
   .markdown table {
     @apply w-full border-collapse text-[13px];
   }
   .markdown th,
   .markdown td {
-    @apply border border-line px-2 py-1 text-left;
+    @apply border px-2 py-1 text-left;
+    border-color: var(--md-border);
   }
   .markdown hr {
-    @apply my-4 border-line;
+    @apply my-4;
+    border-color: var(--md-border);
   }
 
   /* Monospace log output (CI logs, raw events, tool output). */

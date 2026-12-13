@@ -83,6 +83,11 @@ func (s *Store) ListRuns(ctx context.Context, cardID int64) ([]*Run, error) {
 	return queryAll(ctx, s, scanRun, `SELECT `+runCols+` FROM runs WHERE card_id=? ORDER BY id`, cardID)
 }
 
+// LatestRun returns a card's most recent run of a role.
+func (s *Store) LatestRun(ctx context.Context, cardID int64, role string) (*Run, error) {
+	return scanRun(s.r.QueryRowContext(ctx, `SELECT `+runCols+` FROM runs WHERE card_id=? AND role=? ORDER BY id DESC LIMIT 1`, cardID, role))
+}
+
 // FixerRunCounts counts Fixer runs per card in a project.
 func (s *Store) FixerRunCounts(ctx context.Context, projectID int64) (map[int64]int, error) {
 	type row struct {
@@ -213,6 +218,29 @@ func (s *Store) GetArtifact(ctx context.Context, id int64) (*Artifact, error) {
 // LatestArtifact returns the newest artifact of a kind for a card.
 func (s *Store) LatestArtifact(ctx context.Context, cardID int64, kind string) (*Artifact, error) {
 	return scanArtifact(s.r.QueryRowContext(ctx, `SELECT id, card_id, run_id, kind, name, path, sha256, created_at, blob FROM artifacts WHERE card_id=? AND kind=? ORDER BY id DESC LIMIT 1`, cardID, kind), true)
+}
+
+// LatestArtifactBlobs returns, per card, the blob of its newest artifact of
+// a kind. Cards without one are absent.
+func (s *Store) LatestArtifactBlobs(ctx context.Context, kind string, cardIDs []int64) (map[int64][]byte, error) {
+	out := map[int64][]byte{}
+	if len(cardIDs) == 0 {
+		return out, nil
+	}
+	args := []any{kind}
+	for _, id := range cardIDs {
+		args = append(args, id)
+	}
+	type row struct {
+		card int64
+		blob []byte
+	}
+	rows, err := queryAll(ctx, s, func(sc scanner) (row, error) { var r row; return r, sc.Scan(&r.card, &r.blob) },
+		`SELECT card_id, blob FROM artifacts WHERE id IN (SELECT MAX(id) FROM artifacts WHERE kind=? AND card_id IN (`+placeholders(len(cardIDs))+`) GROUP BY card_id)`, args...)
+	for _, r := range rows {
+		out[r.card] = r.blob
+	}
+	return out, err
 }
 
 // ---- gates

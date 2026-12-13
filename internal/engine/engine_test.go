@@ -165,14 +165,7 @@ func TestLowRiskCardFlowsToDoneAndPushes(t *testing.T) {
 	}
 
 	c := h.newCard(p, "Add feature")
-	h.waitFor("card done", func() bool {
-		cc := h.card(c.ID)
-		if cc.Column == board.NeedsYou {
-			g, _ := h.e.Store.OpenGateForCard(h.ctx, c.ID)
-			t.Fatalf("card escalated: %+v", g)
-		}
-		return cc.Column == board.Done
-	})
+	h.waitDone(c.ID)
 	got := h.card(c.ID)
 	if got.PushedSHA == "" || got.RiskTier != "low" {
 		t.Fatalf("card %+v", got)

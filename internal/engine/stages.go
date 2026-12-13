@@ -348,6 +348,9 @@ func (e *Engine) stagePlanning(ctx context.Context, cardID, gen int64) error {
 		return err
 	}
 	se.card.RiskTier = tier
+	if err := e.holdForOverlap(ctx, se, gen, plan.Files); err != nil {
+		return err
+	}
 	if testAuthorOn(se.cfg, se.card) {
 		if err := e.runTestAuthor(ctx, se, gen, md); err != nil {
 			return err

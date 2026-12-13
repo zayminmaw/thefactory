@@ -338,22 +338,23 @@ func (s *Store) ActiveCards(ctx context.Context) ([]*Card, error) {
 	return queryAll(ctx, s, scanCard, `SELECT `+cardCols+` FROM cards WHERE column_name <> 'done' AND is_draft=0 ORDER BY priority, position, id`)
 }
 
-// DoneAmong returns which of ids are cards in Done.
-func (s *Store) DoneAmong(ctx context.Context, ids []int64) (map[int64]bool, error) {
-	done := map[int64]bool{}
+// PendingAmong returns which of ids are cards that still exist and are not
+// in Done. A deleted card blocks nothing.
+func (s *Store) PendingAmong(ctx context.Context, ids []int64) (map[int64]bool, error) {
+	pending := map[int64]bool{}
 	if len(ids) == 0 {
-		return done, nil
+		return pending, nil
 	}
 	args := make([]any, len(ids))
 	for i, id := range ids {
 		args[i] = id
 	}
 	got, err := queryAll(ctx, s, func(sc scanner) (int64, error) { var id int64; return id, sc.Scan(&id) },
-		`SELECT id FROM cards WHERE column_name='done' AND id IN (`+placeholders(len(ids))+`)`, args...)
+		`SELECT id FROM cards WHERE column_name<>'done' AND id IN (`+placeholders(len(ids))+`)`, args...)
 	for _, id := range got {
-		done[id] = true
+		pending[id] = true
 	}
-	return done, err
+	return pending, err
 }
 
 // DoneUnmerged lists pushed Done cards not yet seen merged.
@@ -466,6 +467,13 @@ func (s *Store) AddCardEvent(ctx context.Context, e *CardEvent) error {
 		e.ID, _ = res.LastInsertId()
 	}
 	return err
+}
+
+// MovedSince reports whether the card changed column after at (ms).
+func (s *Store) MovedSince(ctx context.Context, cardID, at int64) (bool, error) {
+	var n int
+	err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM card_events WHERE card_id=? AND from_column<>to_column AND at>?`, cardID, at).Scan(&n)
+	return n > 0, err
 }
 
 func (s *Store) ListCardEvents(ctx context.Context, cardID int64) ([]CardEvent, error) {

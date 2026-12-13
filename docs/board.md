@@ -49,7 +49,10 @@ Each column has an **auto/manual switch** (as in Mastra Factory). In manual mode
 
 ## Rules the scheduler enforces
 
-- A card in Ready is dispatched only when all `blocked_by` cards are Done.
+- A card in Ready is dispatched only when all `blocked_by` cards are Done. A deleted card blocks nothing.
+- When a plan is written, the server compares its `files` with the plans of the project's other unfinished cards past Ready. For each overlap it adds that card to `blocked_by` and posts a note naming the card and the shared files. A card in Building does not start while a `blocked_by` card is unfinished. This keeps two branches from changing the same code at once. A card never waits on one that already waits on it, so these holds cannot form a cycle. A held card waits even if the other card goes back to To do; remove the dependency in the card editor to build anyway.
+- Dragging many cards to Ready does not reorder them: the scheduler takes them in order of priority, then board position, within the concurrency limits.
+- When a backend hits a usage limit, the card waits in place and its stage runs again after the reset. The role whose run stopped continues that CLI session (`--resume`, `codex exec resume`) instead of starting fresh, so it keeps what it had done and why. If the card has changed column since, or the CLI cannot resume the session, the run starts fresh.
 - One active run per card. Moving a card by hand cancels its run (SIGINT, then SIGTERM after a grace period, then SIGKILL). The stage's git and shell commands are stopped the same way.
 - A run that emits no events for 10 minutes is marked stalled, stopped, and retried once with backoff, then sent to Needs you.
 - Every move is an event in SQLite, so the board can be replayed and audited.

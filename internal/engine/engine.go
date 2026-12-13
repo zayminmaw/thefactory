@@ -44,6 +44,7 @@ type Engine struct {
 	settingsMu sync.Mutex // project settings read-modify-write
 	cardMu     keyedMutex
 	projMu     keyedMutex                   // serializes git operations on a project's clone
+	overlapMu  keyedMutex                   // per project: one plan-overlap check at a time (overlap.go)
 	gen        map[int64]int64              // bumped when a human interrupts a card
 	cancels    map[int64]context.CancelFunc // running stage per card
 	bg         sync.WaitGroup               // stages, janitor, setup and idea runs; Run waits for them

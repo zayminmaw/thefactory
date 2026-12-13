@@ -78,7 +78,8 @@ type RunSpec struct {
 - `claude -p "/factory-<role> ..." --output-format stream-json --verbose --model <alias> --permission-mode <mode> --allowedTools <list> --permission-prompts none`
 - Read-only roles: `--permission-mode dontAsk` with an allowlist of read tools. Edit roles: `acceptEdits` plus `Bash(...)` rules for the project's commands, or `bypassPermissions` inside the container (the CLI refuses this as root, so the container runs as a non-root user).
 - Without `--bare`, `claude -p` runs the repo's `.claude/settings.json` hooks and `.mcp.json` servers with no trust prompt. That is acceptable for the user's own repos and is called out in setup.
-- Parse `system/init` (to confirm skills and model loaded), `system/api_retry` (rate limits) and the final `result` (cost, session id). Exit code 0 means success.
+- Parse `system/init` (to confirm skills and model loaded, and the session id), `system/api_retry` and `rate_limit_event` (rate limits) and the final `result` (cost, session id; a usage-limit message here also counts as a rate limit). Exit code 0 means success.
+- A run stopped by a usage limit gets run status `rate_limited`. The next run of the same role on the card passes `--resume <session id>` (Codex: `codex exec resume <id>`) with a prompt that says it continues. A resume that fails before the first turn falls back to a fresh session.
 
 **Codex adapter**: `codex exec --json` in the worktree, with sandbox and approval settings per tool policy. Exact flags are pinned against the Codex version in the image and covered by adapter tests.
 

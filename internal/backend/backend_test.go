@@ -156,13 +156,23 @@ func TestCodexArgsAndFailures(t *testing.T) {
 			t.Errorf("missing %q in %s", want, a)
 		}
 	}
+	// exec resume rejects --color, -C and -s; the session id and prompt come last.
+	r := (&Codex{}).Args(RunSpec{Skill: "factory-implement", Prompt: "go", Worktree: "/w", Tools: ToolsEditBash, ResumeSession: "th-1"}, "", "")
+	a = strings.Join(r, " ")
+	for _, bad := range []string{"--color", "-C ", "-s "} {
+		if strings.Contains(a, bad) {
+			t.Errorf("resume args carry %q: %s", bad, a)
+		}
+	}
+	if !strings.HasPrefix(a, "exec resume --json") || !strings.Contains(a, `sandbox_mode="workspace-write"`) || r[len(r)-2] != "th-1" || !strings.HasSuffix(r[len(r)-1], "go") {
+		t.Errorf("resume args %s", a)
+	}
 	p := &codexParser{}
 	evs := p.Parse([]byte(`{"type":"turn.failed","error":{"message":"You've hit your usage limit."}}`))
 	if len(evs) != 1 || evs[0].Kind != EvRateLimit {
 		t.Fatalf("%+v", evs)
 	}
-	r := p.Finish(1, "")
-	if r.OK || !r.RateLimited {
+	if r := p.Finish(1, ""); r.OK || !r.RateLimited {
 		t.Fatalf("%+v", r)
 	}
 }
@@ -177,5 +187,30 @@ func TestClaudeErrorDropsSuccessSubtype(t *testing.T) {
 	p.Parse([]byte(`{"type":"result","subtype":"error_max_turns","is_error":true}`))
 	if r := p.Finish(1, ""); r.Error != "error_max_turns" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// A usage limit that arrives only as result text still counts as a rate
+// limit, and a run that ends without a result keeps the session id from
+// init so the engine can resume it.
+func TestClaudeLimitTextAndInitSession(t *testing.T) {
+	p := &claudeParser{msgIDs: map[string]bool{}}
+	p.Parse([]byte(`{"type":"system","subtype":"init","session_id":"s-1","model":"m"}`))
+	evs := p.Parse([]byte(`{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1765000000"}`))
+	if len(evs) != 1 || evs[0].Kind != EvRateLimit || evs[0].ResetAt != 1765000000 {
+		t.Fatalf("%+v", evs)
+	}
+	if r := p.Finish(1, ""); !r.RateLimited || r.SessionID != "s-1" {
+		t.Fatalf("%+v", r)
+	}
+	p = &claudeParser{msgIDs: map[string]bool{}}
+	p.Parse([]byte(`{"type":"system","subtype":"init","session_id":"s-2"}`))
+	if r := p.Finish(1, "killed"); r.SessionID != "s-2" || r.RateLimited {
+		t.Fatalf("%+v", r)
+	}
+	p = &claudeParser{msgIDs: map[string]bool{}}
+	p.Parse([]byte(`{"type":"result","subtype":"success","is_error":true,"result":"Not logged in"}`))
+	if r := p.Finish(1, ""); r.RateLimited {
+		t.Fatalf("not a limit: %+v", r)
 	}
 }

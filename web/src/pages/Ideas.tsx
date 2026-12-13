@@ -113,7 +113,7 @@ export function Ideas() {
                     className={cx(
                       "max-w-[85%] rounded-2xl px-4 py-2.5",
                       m.role === "human"
-                        ? "rounded-br-md bg-accent text-accent-ink [&_.markdown]:text-accent-ink"
+                        ? "rounded-br-md bg-accent text-accent-ink"
                         : m.role === "system"
                           ? "border border-line bg-canvas text-ink-muted"
                           : "rounded-bl-md border border-line bg-surface shadow-card",
@@ -122,7 +122,7 @@ export function Ideas() {
                     {m.role !== "human" && (
                       <div className="mb-1 text-[11px] font-semibold text-ink-faint">{m.role === "system" ? "System" : "Ticket Writer"}</div>
                     )}
-                    <Markdown source={m.text} />
+                    <Markdown source={m.text} onAccent={m.role === "human"} />
                   </div>
                 </li>
               ))}

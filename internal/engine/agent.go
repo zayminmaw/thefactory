@@ -106,7 +106,9 @@ type agentReq struct {
 	Sections  []section
 	Attempt   int
 	BashAllow []string
-	Resume    string
+	// ResumeOf is a run that stopped at a usage limit; this run continues
+	// its CLI session. Set by runAgent.
+	ResumeOf *store.Run
 }
 
 type section struct {
@@ -129,13 +131,46 @@ func (r agentRes) decode(v any) error {
 	return json.Unmarshal(r.Result.Structured, v)
 }
 
-// runAgent runs one fresh, non-interactive CLI session for a role. It writes
-// the context pack, streams events to SQLite and the live stream, detects
-// stalls (one retry with backoff), and reads questions.json.
+// runAgent runs one non-interactive CLI session for a role. It writes the
+// context pack, streams events to SQLite and the live stream, detects stalls
+// (one retry with backoff), and reads questions.json. The session is fresh,
+// except when this card's last run of the role stopped at a usage limit: then
+// it continues that session, and falls back to a fresh one if the CLI cannot
+// resume it.
 func (e *Engine) runAgent(ctx context.Context, req agentReq) (agentRes, error) {
 	if req.Job == "" && req.Card != nil {
 		req.Job = cardJob(req.Card.ID)
 	}
+	req.ResumeOf = e.resumeFrom(ctx, req)
+	res, err := e.runAgentTries(ctx, req)
+	// A resume the CLI refused ends before the agent's first turn.
+	if req.ResumeOf != nil && err != nil && !errors.Is(err, ErrRateLimited) && ctx.Err() == nil && res.Result.NumTurns == 0 {
+		e.note(ctx, cardID(req.Card), "system", "note", fmt.Sprintf("Could not continue the session of %s run %d (%v); starting a fresh session.", req.Role, req.ResumeOf.ID, err))
+		req.ResumeOf = nil
+		return e.runAgentTries(ctx, req)
+	}
+	return res, err
+}
+
+// resumeFrom returns the run to continue: the card's latest run of the role,
+// if it stopped at a usage limit with a saved session id and the card has
+// not changed column since (a move means the task may have changed).
+func (e *Engine) resumeFrom(ctx context.Context, req agentReq) *store.Run {
+	if req.Card == nil {
+		return nil
+	}
+	prev, err := e.Store.LatestRun(ctx, req.Card.ID, req.Role)
+	if err != nil || prev.Status != "rate_limited" || prev.SessionID == "" {
+		return nil
+	}
+	if moved, err := e.Store.MovedSince(ctx, req.Card.ID, prev.StartedAt); err != nil || moved {
+		return nil
+	}
+	return prev
+}
+
+// runAgentTries runs the session, retrying once after a stall.
+func (e *Engine) runAgentTries(ctx context.Context, req agentReq) (agentRes, error) {
 	var res agentRes
 	for attempt := 1; attempt <= 2; attempt++ {
 		r, stalled, err := e.runAgentOnce(ctx, req, attempt)
@@ -178,6 +213,9 @@ func (e *Engine) runAgentOnce(ctx context.Context, req agentReq, attempt int) (a
 			return agentRes{}, false, err
 		}
 	}
+	if req.ResumeOf != nil && req.ResumeOf.Backend != bname {
+		req.ResumeOf = nil // a session belongs to one CLI
+	}
 	model := e.Settings.Model(bname, rc.Tier)
 	effort := e.Settings.Effort(bname, rc.Tier, rc.Effort)
 	run := &store.Run{ProjectID: req.Project.ID, Role: req.Role, Backend: bname, Model: model, Attempt: attempt}
@@ -198,13 +236,20 @@ func (e *Engine) runAgentOnce(ctx context.Context, req agentReq, attempt int) (a
 		return e.failRun(ctx, run, res, "write context: "+err.Error())
 	}
 	prompt := fmt.Sprintf("Run %d. Your context pack is %s/context.md: read it first. Handoff folder: %s/. %s", run.ID, rel, rel, req.Prompt)
+	if req.ResumeOf != nil {
+		prompt = fmt.Sprintf("Run %d continues run %d, which stopped at a usage limit. Pick up the same task where you left off: check what is already done in the worktree before changing more. "+
+			"Your context pack is refreshed at %s/context.md. Your handoff folder is now %s/: write output files there, not in the earlier run's folder. %s", run.ID, req.ResumeOf.ID, rel, rel, req.Prompt)
+	}
 	allow := req.BashAllow
 	if def.Tools == backend.ToolsEditBash {
 		allow = append(allow, commandAllow(req.Cfg)...)
 	}
 	spec := backend.RunSpec{RunID: run.ID, Role: req.Role, Skill: def.Skill, Worktree: req.Dir, Prompt: prompt,
 		ContextFile: rel + "/context.md", Model: model, Effort: effort, Tools: def.Tools, BashAllow: allow, MaxTurns: rc.MaxTurns,
-		BudgetUSD: rc.BudgetUSD, OutputSchema: def.Schema, ResumeSession: req.Resume}
+		BudgetUSD: rc.BudgetUSD, OutputSchema: def.Schema}
+	if req.ResumeOf != nil {
+		spec.ResumeSession = req.ResumeOf.SessionID
+	}
 
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -278,6 +323,8 @@ loop:
 		run.Status = "cancelled"
 	case result.OK:
 		run.Status = "succeeded"
+	case rateLimited:
+		run.Status = "rate_limited" // resumable: see resumeFrom
 	default:
 		run.Status = "failed"
 	}
@@ -318,7 +365,7 @@ loop:
 	if ctx.Err() != nil {
 		return res, false, ctx.Err()
 	}
-	if !result.OK && (rateLimited || result.RateLimited) {
+	if !result.OK && rateLimited {
 		return res, false, ErrRateLimited
 	}
 	if !result.OK {

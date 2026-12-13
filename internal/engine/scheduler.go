@@ -315,11 +315,11 @@ func (e *Engine) dispatch(ctx context.Context) {
 		if store.GatesProject(c.Kind) {
 			gating[c.ProjectID] = true
 		}
-		if c.Column == board.Ready {
+		if c.Column == board.Ready || c.Column == board.Building {
 			deps = append(deps, c.BlockedBy...)
 		}
 	}
-	done, _ := e.Store.DoneAmong(ctx, deps)
+	pending, _ := e.Store.PendingAmong(ctx, deps)
 	// Work closest to Done first, then by priority.
 	order := map[string]int{board.Verifying: 0, board.Review: 1, board.Building: 2, board.Planning: 3, board.Ready: 4, board.ToDo: 5}
 	sort.SliceStable(cards, func(i, j int) bool {
@@ -354,10 +354,14 @@ func (e *Engine) dispatch(ctx context.Context) {
 		if len(p.Settings.HooksFound) > 0 && !p.Settings.HooksConfirmed && c.Kind != store.KindSetup {
 			continue
 		}
-		if stage == board.Ready {
-			if gating[c.ProjectID] && !store.GatesProject(c.Kind) || slices.ContainsFunc(c.BlockedBy, func(id int64) bool { return !done[id] }) {
-				continue
-			}
+		// A card waits for its blocked_by cards before Planning, and again
+		// before Building: the server adds blockers when plans overlap.
+		blocked := slices.ContainsFunc(c.BlockedBy, func(id int64) bool { return pending[id] })
+		if stage == board.Ready && (blocked || gating[c.ProjectID] && !store.GatesProject(c.Kind)) {
+			continue
+		}
+		if stage == board.Building && blocked {
+			continue
 		}
 		cfg := configs[p.ID]
 		pctx, pdone, ok := e.beginProjectWork(p.ID)

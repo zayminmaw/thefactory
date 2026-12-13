@@ -15,7 +15,7 @@ import { IconAlert, IconArrowRight, IconBranch, IconExternal, IconMore, IconX } 
 import { Markdown } from "./Markdown";
 import { RunLog } from "./RunLog";
 import { useToast } from "./Toast";
-import { Badge, Button, buttonClass, Callout, cx, ErrorNote, Facts, IconButton, Loading, Menu, MenuItem, SectionLabel, Tabs } from "./ui";
+import { Badge, Button, buttonClass, Callout, cx, ErrorNote, Facts, IconButton, Loading, Menu, MenuItem, SectionLabel, Tabs, type Tone } from "./ui";
 
 const TABS = [
   { id: "overview", label: "Overview" },
@@ -352,16 +352,20 @@ function RunsTab({ card }: { card: Card }) {
   );
 }
 
+const RUN_TONE: Partial<Record<Run["status"], Tone>> = { succeeded: "ok", failed: "err", rate_limited: "warn" };
+const RUN_TEXT: Partial<Record<Tone, string>> = { ok: "text-ok", err: "text-err", warn: "text-warn" };
+
 function RunStatus({ run }: { run: Run }) {
+  const tone = RUN_TONE[run.status] ?? "neutral";
   return (
     <span
       className={cx(
         "inline-flex items-center gap-1.5 text-[13px]",
-        run.status === "running" ? "text-accent" : run.status === "succeeded" ? "text-ok" : run.status === "failed" ? "text-err" : "text-ink-muted",
+        run.status === "running" ? "text-accent" : (RUN_TEXT[tone] ?? "text-ink-muted"),
       )}
     >
-      {run.status === "running" ? <Spinner className="size-3" /> : <StatusDot tone={run.status === "succeeded" ? "ok" : run.status === "failed" ? "err" : "neutral"} />}
-      {run.status}
+      {run.status === "running" ? <Spinner className="size-3" /> : <StatusDot tone={tone} />}
+      {run.status.replaceAll("_", " ")}
       {run.exit_code != null && run.exit_code !== 0 && <span className="text-ink-faint">exit {run.exit_code}</span>}
     </span>
   );

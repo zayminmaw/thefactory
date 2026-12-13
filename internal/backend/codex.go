@@ -39,16 +39,26 @@ func (c *Codex) Args(spec RunSpec, schemaPath, lastMsgPath string) []string {
 	if spec.Skill != "" {
 		prompt = "Use the $" + spec.Skill + " skill.\n\n" + prompt
 	}
-	args := []string{"exec", "--json", "--color", "never", "--skip-git-repo-check", "-C", spec.Worktree, "-c", `approval_policy="never"`}
-	switch spec.Tools {
-	case ToolsEditBash, ToolsEdit:
-		if c.Bypass {
-			args = append(args, "--dangerously-bypass-approvals-and-sandbox")
-		} else {
-			args = append(args, "-s", "workspace-write")
-		}
+	// `codex exec resume [OPTIONS] <id> <prompt>` continues a thread. It takes
+	// neither --color, -C nor -s: it runs in the process's directory (the
+	// worktree) and takes the sandbox as a config override.
+	resume := spec.ResumeSession != ""
+	args := []string{"exec", "--json", "--color", "never", "--skip-git-repo-check", "-C", spec.Worktree}
+	if resume {
+		args = []string{"exec", "resume", "--json", "--skip-git-repo-check"}
+	}
+	args = append(args, "-c", `approval_policy="never"`)
+	mode := "read-only"
+	if spec.Tools == ToolsEditBash || spec.Tools == ToolsEdit {
+		mode = "workspace-write"
+	}
+	switch {
+	case mode == "workspace-write" && c.Bypass:
+		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
+	case resume:
+		args = append(args, "-c", fmt.Sprintf("sandbox_mode=%q", mode))
 	default:
-		args = append(args, "-s", "read-only")
+		args = append(args, "-s", mode)
 	}
 	if spec.Model != "" {
 		args = append(args, "-m", spec.Model)
@@ -62,9 +72,8 @@ func (c *Codex) Args(spec RunSpec, schemaPath, lastMsgPath string) []string {
 	if lastMsgPath != "" {
 		args = append(args, "-o", lastMsgPath)
 	}
-	if spec.ResumeSession != "" {
-		// `codex exec resume <id> <prompt>` continues a thread.
-		return append(append([]string{"exec", "resume", spec.ResumeSession}, args[1:]...), prompt)
+	if resume {
+		args = append(args, spec.ResumeSession)
 	}
 	return append(args, prompt)
 }
@@ -159,7 +168,8 @@ type codexLine struct {
 
 func isRateLimit(s string) bool {
 	s = strings.ToLower(s)
-	return strings.Contains(s, "rate limit") || strings.Contains(s, "usage limit") || strings.Contains(s, "429")
+	return strings.Contains(s, "rate limit") || strings.Contains(s, "usage limit") ||
+		strings.Contains(s, "hit your limit") || strings.Contains(s, "429")
 }
 
 func (p *codexParser) Parse(line []byte) []Event {
