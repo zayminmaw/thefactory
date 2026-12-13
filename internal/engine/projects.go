@@ -189,8 +189,13 @@ func (e *Engine) Onboard(ctx context.Context, id int64) error {
 	if err := e.CreateCard(ctx, c); err != nil {
 		return err
 	}
-	ob2, _ := json.Marshal(ob)
-	e.artifact(ctx, c.ID, res.RunID, "onboarding", "onboarding.json", ob2, "")
+	ob2, err := json.Marshal(ob)
+	if err != nil {
+		return err
+	}
+	if _, err := e.saveArtifact(ctx, c.ID, res.RunID, "onboarding", "onboarding.json", ob2, ""); err != nil {
+		return err
+	}
 	unlock := e.lockCard(c.ID)
 	msg := "review the onboarding scan and approve the setup files"
 	if invalid != "" {

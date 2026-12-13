@@ -138,7 +138,9 @@ func (e *Engine) stageLibrarian(ctx context.Context, se *stageEnv, gen int64) er
 	ev, _ := json.Marshal(map[string]any{"card": se.card.Key, "rationale": lo.Rationale})
 	m := &store.MemoryProposal{ProjectID: se.proj.ID, Title: lo.Title, Diff: diff, Evidence: ev}
 	e.Store.CreateMemoryProposal(ctx, m)
-	e.artifact(ctx, se.card.ID, res.RunID, "diff", "memory proposal diff", []byte(diff), "")
+	if _, err := e.saveArtifact(ctx, se.card.ID, res.RunID, "diff", "memory proposal diff", []byte(diff), ""); err != nil {
+		return err
+	}
 	return e.apply(ctx, se.card.ID, gen, func(c *store.Card, p *store.Project) error {
 		c.Hint = ""
 		if len(files) == 0 {

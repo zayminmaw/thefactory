@@ -311,8 +311,12 @@ func (e *Engine) stagePlanning(ctx context.Context, cardID, gen int64) error {
 	ruleTier, reasons := risk.EvaluatePlan(se.cfg, plan.Files, e.baseTopLevel(ctx, se))
 	tier := board.MaxTier(plan.RiskTier, ruleTier, se.card.RiskTier)
 	md := renderPlan(se.card, plan, tier, reasons)
-	e.artifact(ctx, cardID, res.RunID, "plan", "plan.md", []byte(md), "")
-	e.artifact(ctx, cardID, res.RunID, "plan_json", "plan.json", res.Result.Structured, "")
+	if _, err := e.saveArtifact(ctx, cardID, res.RunID, "plan", "plan.md", []byte(md), ""); err != nil {
+		return err
+	}
+	if _, err := e.saveArtifact(ctx, cardID, res.RunID, "plan_json", "plan.json", res.Result.Structured, ""); err != nil {
+		return err
+	}
 	err = e.updateCard(ctx, cardID, gen, func(c *store.Card) {
 		c.PlannerTier, c.RuleTier, c.RiskTier = plan.RiskTier, ruleTier, tier
 		c.RiskReasons = mergeReasons(c.RiskReasons, plan.RiskReasons, reasons)
@@ -417,7 +421,9 @@ func (e *Engine) runTestAuthor(ctx context.Context, se *stageEnv, gen int64, pla
 			continue
 		}
 		hb, _ := json.Marshal(contractTests{Mode: se.cfg.Roles.TestAuthor.Mode, Files: hashes})
-		e.artifact(ctx, se.card.ID, res.RunID, "contract_tests", "contract-tests.json", hb, "")
+		if _, err := e.saveArtifact(ctx, se.card.ID, res.RunID, "contract_tests", "contract-tests.json", hb, ""); err != nil {
+			return err
+		}
 		if holdout {
 			hdir := e.WS.HoldoutDir(se.proj.Name, key)
 			e.Runner.RemoveAll(ctx, hdir)
@@ -733,7 +739,9 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 	if err := res.decode(&rv); err != nil {
 		return err
 	}
-	e.artifact(ctx, cardID, res.RunID, "review", "review.json", res.Result.Structured, "")
+	if _, err := e.saveArtifact(ctx, cardID, res.RunID, "review", "review.json", res.Result.Structured, ""); err != nil {
+		return err
+	}
 	for _, f := range rv.Findings {
 		if f.Severity == "blocker" || f.Severity == "major" {
 			e.Store.RecordFinding(ctx, se.proj.ID, cardID, res.RunID, findingKey(f), f.Title+": "+f.Detail)

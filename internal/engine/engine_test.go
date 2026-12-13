@@ -380,3 +380,21 @@ func TestSetupKeepsSymlinkedInstructions(t *testing.T) {
 		t.Fatalf("CLAUDE.md is no longer a symlink: %v", mode)
 	}
 }
+
+// A human plan edit that fails to save must report the failure, not "saved".
+func TestEditPlanReportsSaveFailure(t *testing.T) {
+	h := newHarness(t, nil)
+	p := h.project()
+	c := &store.Card{ProjectID: p.ID, Title: "x", Type: "feature"}
+	if err := h.e.CreateCard(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithCancel(h.ctx)
+	cancel()
+	if err := h.e.EditPlan(cctx, c.ID, "# plan\n"); err == nil {
+		t.Fatal("EditPlan returned nil although the plan was not stored")
+	}
+	if err := h.e.EditPlan(h.ctx, c.ID, "# plan\n"); err != nil {
+		t.Fatalf("EditPlan: %v", err)
+	}
+}

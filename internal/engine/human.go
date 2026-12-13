@@ -246,10 +246,17 @@ func (e *Engine) UnlockTests(ctx context.Context, id int64) error {
 		return invalid("card has no locked contract tests")
 	}
 	var ct contractTests
-	json.Unmarshal(a.Blob, &ct)
+	if err := json.Unmarshal(a.Blob, &ct); err != nil {
+		return fmt.Errorf("contract tests record: %w", err)
+	}
 	ct.Files, ct.Unlocked = map[string]string{}, true
-	b, _ := json.Marshal(ct)
-	e.artifact(ctx, id, 0, "contract_tests", "contract-tests.json (unlocked)", b, "")
+	b, err := json.Marshal(ct)
+	if err != nil {
+		return err
+	}
+	if _, err := e.saveArtifact(ctx, id, 0, "contract_tests", "contract-tests.json (unlocked)", b, ""); err != nil {
+		return err
+	}
 	e.note(ctx, id, "human", "note", "Contract tests unlocked.")
 	return nil
 }
@@ -259,8 +266,8 @@ func (e *Engine) EditPlan(ctx context.Context, id int64, md string) error {
 	if strings.TrimSpace(md) == "" {
 		return invalid("plan is empty")
 	}
-	e.artifact(ctx, id, 0, "plan", "plan.md (edited by human)", []byte(md), "")
-	return nil
+	_, err := e.saveArtifact(ctx, id, 0, "plan", "plan.md (edited by human)", []byte(md), "")
+	return err
 }
 
 // SetColumnMode switches a column between auto and manual.

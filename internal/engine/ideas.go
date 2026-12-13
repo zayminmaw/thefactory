@@ -142,7 +142,9 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 		reply += fmt.Sprintf("\n\n(Draft cards: %s. Edit them, then send them to To do.)", strings.Join(created, ", "))
 	}
 	if strings.TrimSpace(out.ProjectMD) != "" && initializer != nil {
-		e.artifact(ctx, initializer.ID, res.RunID, "project_md", "project.md (from idea chat)", []byte(out.ProjectMD), "")
+		if _, err := e.saveArtifact(ctx, initializer.ID, res.RunID, "project_md", "project.md (from idea chat)", []byte(out.ProjectMD), ""); err != nil {
+			reply += "\n\n(The project.md draft could not be saved: " + err.Error() + ". Ask again to regenerate it.)"
+		}
 	}
 	is.Messages = append(is.Messages, store.IdeaMessage{Role: "ticket_writer", Text: reply, At: store.Now()})
 	e.Store.UpdateIdeaSession(ctx, is)

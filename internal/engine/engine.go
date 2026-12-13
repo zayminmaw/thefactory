@@ -317,7 +317,18 @@ func (e *Engine) note(ctx context.Context, cardID int64, author, kind, body stri
 }
 
 // artifact stores a text artifact for a card.
-func (e *Engine) artifact(ctx context.Context, cardID, runID int64, kind, name string, blob []byte, path string) *store.Artifact {
+// artifact stores a display-only record (CI logs, smoke output, reports).
+// A failed save is logged; nothing later depends on the record.
+func (e *Engine) artifact(ctx context.Context, cardID, runID int64, kind, name string, blob []byte, path string) {
+	if _, err := e.saveArtifact(ctx, cardID, runID, kind, name, blob, path); err != nil {
+		e.Log.Error("artifact", "kind", kind, "card", cardID, "err", err)
+	}
+}
+
+// saveArtifact stores an artifact that later steps or the human depend on
+// (plan, contract tests, review, onboarding, memory diff) and returns the
+// store error so the caller can stop instead of going on without it.
+func (e *Engine) saveArtifact(ctx context.Context, cardID, runID int64, kind, name string, blob []byte, path string) (*store.Artifact, error) {
 	cid := cardID
 	a := &store.Artifact{CardID: &cid, Kind: kind, Name: name, Blob: blob, Path: path, SHA256: sha(blob)}
 	if runID != 0 {
@@ -325,10 +336,10 @@ func (e *Engine) artifact(ctx context.Context, cardID, runID int64, kind, name s
 		a.RunID = &r
 	}
 	if err := e.Store.AddArtifact(ctx, a); err != nil {
-		e.Log.Error("artifact", "err", err)
+		return nil, fmt.Errorf("save %s artifact: %w", kind, err)
 	}
 	e.Bus.Publish(bus.Event{Type: "artifact.created", ProjectID: e.cardProject(ctx, cardID), Data: a})
-	return a
+	return a, nil
 }
 
 var ErrStale = errors.New("card changed while the stage ran")
