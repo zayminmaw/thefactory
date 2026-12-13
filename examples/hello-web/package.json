@@ -1,0 +1,10 @@
+{
+  "name": "hello-web",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/",
+    "e2e": "node --test e2e/*.e2e.js",
+    "lint": "node --check server.js && node --check lib.js"
+  }
+}

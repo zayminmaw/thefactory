@@ -1,0 +1,181 @@
+// Package config loads the per-project .factory/factory.yaml and the
+// factory-wide /data/settings.yaml (SPEC.md › Data model, API and config).
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// ProjectFile is the path of the per-project config inside the target repo.
+const ProjectFile = ".factory/factory.yaml"
+
+type Commands struct {
+	Setup       string `yaml:"setup" json:"setup"`
+	Lint        string `yaml:"lint" json:"lint"`
+	Typecheck   string `yaml:"typecheck" json:"typecheck"`
+	Test        string `yaml:"test" json:"test"`
+	TestRelated string `yaml:"test_related" json:"test_related"` // {files} is replaced
+	Build       string `yaml:"build" json:"build"`
+	E2E         string `yaml:"e2e" json:"e2e"` // Playwright E2E; BASE_URL is set to the preview
+}
+
+type Preview struct {
+	Start    string   `yaml:"start" json:"start"`         // {port} is replaced
+	ReadyURL string   `yaml:"ready_url" json:"ready_url"` // {port} is replaced
+	Smoke    []string `yaml:"smoke" json:"smoke"`
+	Browsers []string `yaml:"browsers" json:"browsers"` // extra browsers: firefox, webkit
+}
+
+type Role struct {
+	Backend   string  `yaml:"backend,omitempty" json:"backend,omitempty"`
+	Tier      string  `yaml:"tier,omitempty" json:"tier,omitempty"`
+	MaxTries  int     `yaml:"max_tries,omitempty" json:"max_tries,omitempty"`
+	MaxRounds int     `yaml:"max_rounds,omitempty" json:"max_rounds,omitempty"`
+	MaxTurns  int     `yaml:"max_turns,omitempty" json:"max_turns,omitempty"`
+	BudgetUSD float64 `yaml:"max_budget_usd,omitempty" json:"max_budget_usd,omitempty"`
+	Enabled   *bool   `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Mode      string  `yaml:"mode,omitempty" json:"mode,omitempty"` // test_author: visible | holdout
+	EveryRuns int     `yaml:"every_runs,omitempty" json:"every_runs,omitempty"`
+}
+
+type Roles struct {
+	SpecChecker  Role `yaml:"spec_checker" json:"spec_checker"`
+	Planner      Role `yaml:"planner" json:"planner"`
+	Implementer  Role `yaml:"implementer" json:"implementer"`
+	Fixer        Role `yaml:"fixer" json:"fixer"`
+	Reviewer     Role `yaml:"reviewer" json:"reviewer"`
+	TestAuthor   Role `yaml:"test_author" json:"test_author"`
+	Librarian    Role `yaml:"librarian" json:"librarian"`
+	Release      Role `yaml:"release" json:"release"`
+	TicketWriter Role `yaml:"ticket_writer" json:"ticket_writer"`
+}
+
+type MediumIf struct {
+	FilesOver int `yaml:"files_over" json:"files_over"`
+	LinesOver int `yaml:"lines_over" json:"lines_over"`
+}
+
+type Risk struct {
+	HighPaths []string `yaml:"high_paths" json:"high_paths"`
+	MediumIf  MediumIf `yaml:"medium_if" json:"medium_if"`
+}
+
+type Hooks struct {
+	AfterCreate  string `yaml:"after_create" json:"after_create"`
+	BeforeRun    string `yaml:"before_run" json:"before_run"`
+	AfterRun     string `yaml:"after_run" json:"after_run"`
+	BeforeRemove string `yaml:"before_remove" json:"before_remove"`
+}
+
+type Project struct {
+	Version        int      `yaml:"version" json:"version"`
+	Commands       Commands `yaml:"commands" json:"commands"`
+	Preview        Preview  `yaml:"preview" json:"preview"`
+	Roles          Roles    `yaml:"roles" json:"roles"`
+	Risk           Risk     `yaml:"risk" json:"risk"`
+	ProtectedPaths []string `yaml:"protected_paths" json:"protected_paths"`
+	Hooks          Hooks    `yaml:"hooks" json:"hooks"`
+	Services       string   `yaml:"services" json:"services"` // needs the Docker socket
+}
+
+// DefaultProject returns the defaults used for any field factory.yaml omits.
+func DefaultProject() Project {
+	t := true
+	return Project{
+		Version: 1,
+		Roles: Roles{
+			SpecChecker:  Role{Backend: "claude", Tier: "small", MaxTurns: 30},
+			Planner:      Role{Backend: "claude", Tier: "strong", MaxTurns: 60},
+			Implementer:  Role{Backend: "claude", Tier: "mid", MaxTurns: 150},
+			Fixer:        Role{Backend: "claude", Tier: "mid", MaxTries: 3, MaxTurns: 80},
+			Reviewer:     Role{Backend: "codex", Tier: "strong", MaxRounds: 2, MaxTurns: 80},
+			TestAuthor:   Role{Backend: "claude", Tier: "mid", Enabled: &t, Mode: "visible", MaxTurns: 80},
+			Librarian:    Role{Backend: "claude", Tier: "strong", EveryRuns: 20, MaxTurns: 60},
+			Release:      Role{Backend: "claude", Tier: "small", MaxTurns: 20},
+			TicketWriter: Role{Backend: "claude", Tier: "strong", MaxTurns: 30},
+		},
+		Risk:           Risk{MediumIf: MediumIf{FilesOver: 10, LinesOver: 300}},
+		ProtectedPaths: []string{".factory/**", ".github/**"},
+	}
+}
+
+// ParseProject parses factory.yaml bytes on top of the defaults.
+func ParseProject(b []byte) (Project, error) {
+	p := DefaultProject()
+	if err := yaml.Unmarshal(b, &p); err != nil {
+		return p, fmt.Errorf("factory.yaml: %w", err)
+	}
+	if p.Version != 1 {
+		return p, fmt.Errorf("factory.yaml: unsupported version %d", p.Version)
+	}
+	mergeRole(&p.Roles.SpecChecker, DefaultProject().Roles.SpecChecker)
+	d := DefaultProject().Roles
+	mergeRole(&p.Roles.Planner, d.Planner)
+	mergeRole(&p.Roles.Implementer, d.Implementer)
+	mergeRole(&p.Roles.Fixer, d.Fixer)
+	mergeRole(&p.Roles.Reviewer, d.Reviewer)
+	mergeRole(&p.Roles.TestAuthor, d.TestAuthor)
+	mergeRole(&p.Roles.Librarian, d.Librarian)
+	mergeRole(&p.Roles.Release, d.Release)
+	mergeRole(&p.Roles.TicketWriter, d.TicketWriter)
+	if p.Risk.MediumIf.FilesOver == 0 {
+		p.Risk.MediumIf.FilesOver = 10
+	}
+	if p.Risk.MediumIf.LinesOver == 0 {
+		p.Risk.MediumIf.LinesOver = 300
+	}
+	return p, nil
+}
+
+// mergeRole fills zero fields of r from d. A YAML mapping replaces the whole
+// struct, so without this a partial role entry would lose its defaults.
+func mergeRole(r *Role, d Role) {
+	if r.Backend == "" {
+		r.Backend = d.Backend
+	}
+	if r.Tier == "" {
+		r.Tier = d.Tier
+	}
+	if r.MaxTries == 0 {
+		r.MaxTries = d.MaxTries
+	}
+	if r.MaxRounds == 0 {
+		r.MaxRounds = d.MaxRounds
+	}
+	if r.MaxTurns == 0 {
+		r.MaxTurns = d.MaxTurns
+	}
+	if r.Enabled == nil {
+		r.Enabled = d.Enabled
+	}
+	if r.Mode == "" {
+		r.Mode = d.Mode
+	}
+	if r.EveryRuns == 0 {
+		r.EveryRuns = d.EveryRuns
+	}
+}
+
+// IsEnabled reports whether an optional role is on.
+func (r Role) IsEnabled() bool { return r.Enabled != nil && *r.Enabled }
+
+// LoadProject reads factory.yaml from a worktree or clone. A missing file
+// yields the defaults and ok=false.
+func LoadProject(root string) (Project, bool, error) {
+	b, err := os.ReadFile(filepath.Join(root, ProjectFile))
+	if os.IsNotExist(err) {
+		return DefaultProject(), false, nil
+	}
+	if err != nil {
+		return DefaultProject(), false, err
+	}
+	p, err := ParseProject(b)
+	return p, true, err
+}
+
+// MarshalProject renders a Project as YAML.
+func MarshalProject(p Project) ([]byte, error) { return yaml.Marshal(p) }

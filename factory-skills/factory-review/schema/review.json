@@ -1,0 +1,16 @@
+{
+ "type":"object",
+ "properties":{
+  "verdict":{"type":"string","enum":["pass","fail"]},
+  "summary":{"type":"string"},
+  "findings":{"type":"array","items":{"type":"object","properties":{
+    "file":{"type":"string"},"line":{"type":"integer"},
+    "severity":{"type":"string","enum":["blocker","major","minor","nit"]},
+    "ac":{"type":"string","description":"AC id this relates to, or empty"},
+    "title":{"type":"string"},"detail":{"type":"string"}},
+    "required":["file","line","severity","ac","title","detail"]}},
+  "ac_results":{"type":"array","items":{"type":"object","properties":{
+    "ac":{"type":"string"},"status":{"type":"string","enum":["met","not_met","unclear"]},"evidence":{"type":"string"}},
+    "required":["ac","status","evidence"]}}
+ },
+ "required":["verdict","summary","findings","ac_results"]}

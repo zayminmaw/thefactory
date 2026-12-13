@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a26b2a-cd41-7d31-acff-f0b2726b2f01"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll read `a.txt` and count its words."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'wc -w a.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'wc -w a.txt'","aggregated_output":"       1 a.txt\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"{\"words\":1}"}}
+{"type":"turn.completed","usage":{"input_tokens":27915,"cached_input_tokens":13696,"cache_write_input_tokens":0,"output_tokens":71,"reasoning_output_tokens":0}}

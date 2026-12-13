@@ -1,0 +1,14 @@
+bin/
+.dev-data/
+.env
+.playwright-mcp/
+web/node_modules/
+web/dist/
+keys/*
+!keys/.gitkeep
+sources/*
+!sources/.gitkeep
+*.db
+/factory
+.claude/scheduled_tasks.lock
+.claude/settings.local.json

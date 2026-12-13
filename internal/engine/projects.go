@@ -1,0 +1,481 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"thefactory/internal/board"
+	"thefactory/internal/ci"
+	"thefactory/internal/config"
+	"thefactory/internal/gitx"
+	"thefactory/internal/sandbox"
+	"thefactory/internal/store"
+	"thefactory/internal/workspace"
+)
+
+var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+
+type NewProject struct {
+	Name          string `json:"name"`
+	RepoURL       string `json:"repo_url"`
+	SourcePath    string `json:"source_path"`
+	DefaultBranch string `json:"default_branch"`
+	KeyPrefix     string `json:"key_prefix"`
+	Greenfield    bool   `json:"greenfield"`
+}
+
+// CreateProject registers a project and starts cloning plus onboarding (or
+// the greenfield flow) in the background.
+func (e *Engine) CreateProject(ctx context.Context, np NewProject) (*store.Project, error) {
+	np.Name = strings.ToLower(strings.TrimSpace(np.Name))
+	if !nameRe.MatchString(np.Name) {
+		return nil, invalid("name must be lowercase letters, digits, dot, dash or underscore")
+	}
+	if (np.RepoURL == "") == (np.SourcePath == "") {
+		return nil, invalid("give either repo_url or source_path")
+	}
+	if np.SourcePath != "" {
+		if fi, err := os.Stat(np.SourcePath); err != nil || !fi.IsDir() {
+			return nil, invalid("source_path %s is not a mounted directory", np.SourcePath)
+		}
+		if _, err := os.Stat(filepath.Join(np.SourcePath, ".git")); err != nil && !np.Greenfield {
+			return nil, invalid("source_path %s is not a git repository", np.SourcePath)
+		}
+	}
+	if np.DefaultBranch == "" {
+		np.DefaultBranch = "main"
+	}
+	if np.KeyPrefix == "" {
+		k := strings.ToUpper(regexp.MustCompile(`[^a-zA-Z]`).ReplaceAllString(np.Name, ""))
+		if len(k) > 4 {
+			k = k[:4]
+		}
+		if k == "" {
+			k = "FAC"
+		}
+		np.KeyPrefix = k
+	}
+	p := &store.Project{Name: np.Name, KeyPrefix: strings.ToUpper(np.KeyPrefix), RepoURL: np.RepoURL, SourcePath: np.SourcePath,
+		DefaultBranch: np.DefaultBranch, ClonePath: e.WS.RepoPath(np.Name), Status: "cloning",
+		Settings: store.ProjectSettings{Greenfield: np.Greenfield, ColumnModes: map[string]string{}}}
+	if err := e.Store.CreateProject(ctx, p); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return nil, invalid("a project named %s exists", np.Name)
+		}
+		return nil, err
+	}
+	go e.setupProject(context.Background(), p.ID)
+	return p, nil
+}
+
+func (e *Engine) setStatus(ctx context.Context, id int64, status, detail string) {
+	e.updateProject(ctx, id, func(p *store.Project) { p.Status, p.StatusDetail = status, detail })
+}
+
+func (e *Engine) setupProject(ctx context.Context, id int64) {
+	p, err := e.Store.GetProject(ctx, id)
+	if err != nil {
+		return
+	}
+	if p.Settings.Greenfield && p.SourcePath != "" {
+		if _, err := os.Stat(filepath.Join(p.SourcePath, ".git")); err != nil {
+			e.setStatus(ctx, id, "error", "greenfield folder must be an empty git repository: run `git init` in it first")
+			return
+		}
+	}
+	if _, err := e.sync(ctx, p); err != nil {
+		e.setStatus(ctx, id, "error", "clone failed: "+err.Error())
+		return
+	}
+	if p.Settings.Greenfield {
+		c := &store.Card{ProjectID: id, Title: "Initialize the project", Kind: store.KindInitializer, Type: "chore", Priority: 0,
+			AllowProtected: true, RiskTier: board.TierHigh, RiskReasons: []string{"high: initializer card"},
+			Description: "Scaffold the stack chosen in the idea chat, add a test runner and Playwright, write .factory/factory.yaml, init.sh, CLAUDE.md and AGENTS.md, and make the first commit.",
+			AC: []store.AC{
+				{Given: "a fresh clone", When: "I run the setup and test commands from .factory/factory.yaml", Then: "they succeed"},
+				{Given: "the app is started with preview.start", When: "I open ready_url", Then: "the page loads without console errors"},
+				{Given: "the repo", When: "I read CLAUDE.md and AGENTS.md", Then: "they point to .factory/memory/"},
+			}}
+		e.CreateCard(ctx, c)
+		e.setStatus(ctx, id, "ready", "greenfield: describe your idea in New idea, then send the initializer card to Ready")
+		return
+	}
+	// A repo that already has .factory/factory.yaml needs no onboarding scan:
+	// check its hooks and baseline, then start.
+	if _, ok, err := config.LoadProject(e.WS.RepoPath(p.Name)); ok && err == nil {
+		hooks := FindRepoHooks(e.WS.RepoPath(p.Name))
+		e.updateProject(ctx, id, func(p *store.Project) { p.Settings.HooksFound = hooks })
+		e.setStatus(ctx, id, "ready", "")
+		if err := e.Baseline(ctx, id); err != nil {
+			e.Log.Error("baseline", "project", p.Name, "err", err)
+		}
+		return
+	}
+	e.setStatus(ctx, id, "onboarding", "scanning the repo")
+	if err := e.Onboard(ctx, id); err != nil {
+		e.setStatus(ctx, id, "error", "onboarding failed: "+err.Error())
+		return
+	}
+}
+
+// Onboard runs the read-only onboarding scan, saves drafts, checks the
+// baseline and opens the setup gate.
+func (e *Engine) Onboard(ctx context.Context, id int64) error {
+	p, err := e.Store.GetProject(ctx, id)
+	if err != nil {
+		return err
+	}
+	repo := e.WS.RepoPath(p.Name)
+	cfg := e.projectConfig(p, repo)
+	// Wait for the planner's backend to have a slot.
+	release, err := e.acquire(ctx, otherJob("onboard", id), cfg, []string{RoleOnboard})
+	if err != nil {
+		return err
+	}
+	res, err := e.runAgent(ctx, agentReq{Project: p, Cfg: cfg, Role: RoleOnboard, Dir: repo,
+		Prompt:   "Scan this existing repository and propose thefactory's setup.",
+		Sections: []section{e.repoSummary(ctx, repo), {Title: "Existing agent instructions", Body: existingInstructions(repo)}}})
+	release()
+	if err != nil {
+		return err
+	}
+	var ob OnboardOut
+	if err := res.decode(&ob); err != nil {
+		return err
+	}
+	if err := e.saveOnboardingDrafts(p, ob); err != nil {
+		return err
+	}
+	hooks := FindRepoHooks(repo)
+	_, err = e.updateProject(ctx, id, func(p *store.Project) { p.Settings.HooksFound = hooks })
+	if err != nil {
+		return err
+	}
+	c := &store.Card{ProjectID: id, Title: "Set up thefactory for " + p.Name, Kind: store.KindSetup, Type: "chore", Priority: 0, AllowProtected: true,
+		RiskTier: board.TierHigh, RiskReasons: []string{"high: setup card (writes .factory/)"}, Description: "Review the onboarding scan in Project setup, edit factory.yaml and the memory files, then approve to commit them on factory/setup and push.",
+		AC: []store.AC{{Given: "the setup branch", When: "it is merged", Then: ".factory/factory.yaml and .factory/memory/ exist"}}}
+	if err := e.CreateCard(ctx, c); err != nil {
+		return err
+	}
+	ob2, _ := json.Marshal(ob)
+	e.artifact(ctx, c.ID, res.RunID, "onboarding", "onboarding.json", ob2, "")
+	unlock := e.lockCard(c.ID)
+	err = e.escalate(ctx, c, "setup_approval", board.Done, "review the onboarding scan and approve the setup files", map[string]any{"hooks_found": hooks})
+	unlock()
+	if err != nil {
+		return err
+	}
+	e.setStatus(ctx, id, "ready", "")
+	return e.Baseline(ctx, id)
+}
+
+// FindRepoHooks lists repo hooks and MCP servers that `claude -p` would run
+// without a prompt.
+func FindRepoHooks(repo string) []string {
+	var found []string
+	for _, f := range []string{".claude/settings.json", ".claude/settings.local.json"} {
+		b, err := os.ReadFile(filepath.Join(repo, f))
+		if err != nil {
+			continue
+		}
+		var m map[string]json.RawMessage
+		if json.Unmarshal(b, &m) == nil {
+			if h, ok := m["hooks"]; ok && len(h) > 2 {
+				found = append(found, f+": hooks")
+			}
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(repo, ".mcp.json")); err == nil {
+		var m struct {
+			Servers map[string]json.RawMessage `json:"mcpServers"`
+		}
+		json.Unmarshal(b, &m)
+		found = append(found, ".mcp.json: "+strings.Join(slices.Sorted(maps.Keys(m.Servers)), ", "))
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".codex")); err == nil {
+		found = append(found, ".codex/: project Codex config")
+	}
+	return found
+}
+
+func existingInstructions(repo string) string {
+	var b strings.Builder
+	for _, f := range []string{"CLAUDE.md", "AGENTS.md", ".factory/factory.yaml"} {
+		if data, err := os.ReadFile(filepath.Join(repo, f)); err == nil {
+			fmt.Fprintf(&b, "### %s\n\n%s\n\n", f, ci.Tail(string(data), 4000))
+		}
+	}
+	return b.String()
+}
+
+func (e *Engine) saveOnboardingDrafts(p *store.Project, ob OnboardOut) error {
+	cfg := config.DefaultProject()
+	cfg.Commands = config.Commands{Setup: ob.Commands.Setup, Lint: ob.Commands.Lint, Typecheck: ob.Commands.Typecheck, Test: ob.Commands.Test,
+		TestRelated: ob.Commands.TestRelated, Build: ob.Commands.Build, E2E: ob.Commands.E2E}
+	cfg.Preview = config.Preview{Start: ob.Preview.Start, ReadyURL: ob.Preview.ReadyURL, Smoke: ob.Preview.Smoke}
+	cfg.Risk.HighPaths = ob.HighPaths
+	y, err := config.MarshalProject(cfg)
+	if err != nil {
+		return err
+	}
+	files := map[string]string{"factory.yaml": string(y)}
+	if ob.Memory.ProjectMD != "" {
+		files["memory/project.md"] = ob.Memory.ProjectMD
+	}
+	if ob.Memory.ArchitectureMD != "" {
+		files["memory/architecture.md"] = ob.Memory.ArchitectureMD
+	}
+	if ob.Memory.ConventionsMD != "" {
+		files["memory/conventions.md"] = ob.Memory.ConventionsMD
+	}
+	files["memory/gotchas.md"] = "# Gotchas\n\nKnown traps. The Librarian proposes additions here.\n"
+	return e.SaveDrafts(p, files)
+}
+
+// Drafts returns the setup drafts (paths relative to .factory/).
+func (e *Engine) Drafts(p *store.Project) map[string]string {
+	out := map[string]string{}
+	dir := e.draftDir(p)
+	filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, path)
+		b, _ := os.ReadFile(path)
+		out[rel] = string(b)
+		return nil
+	})
+	return out
+}
+
+var draftRe = regexp.MustCompile(`^(factory\.yaml|memory/[a-z0-9._-]+\.md|memory/decisions/[a-z0-9._-]+\.md)$`)
+
+// SaveDrafts writes setup drafts after validating names and factory.yaml.
+func (e *Engine) SaveDrafts(p *store.Project, files map[string]string) error {
+	for name, content := range files {
+		if !draftRe.MatchString(name) {
+			return invalid("draft name %q is not allowed", name)
+		}
+		if name == "factory.yaml" {
+			if _, err := config.ParseProject([]byte(content)); err != nil {
+				return invalid("%v", err)
+			}
+		}
+	}
+	for name, content := range files {
+		path := filepath.Join(e.draftDir(p), name)
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Baseline runs CI on the default branch. A red baseline creates a "Fix
+// baseline" card that blocks everything else.
+func (e *Engine) Baseline(ctx context.Context, id int64) error {
+	p, err := e.Store.GetProject(ctx, id)
+	if err != nil {
+		return err
+	}
+	has, err := e.sync(ctx, p)
+	if err != nil || !has {
+		return err
+	}
+	wp := e.wsProject(p)
+	key := "baseline-check"
+	unlock := e.lockProject(id)
+	wt, _, err := e.WS.CreateWorktree(ctx, wp, key)
+	if err == nil {
+		e.Runner.Git(ctx, wt, "reset", "-q", "--hard", workspace.BaseRef(wp))
+	}
+	unlock()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		unlock := e.lockProject(id)
+		e.WS.RemoveWorktree(context.Background(), wp, key)
+		e.Runner.Git(context.Background(), e.WS.RepoPath(p.Name), "branch", "-D", workspace.Branch(key))
+		unlock()
+	}()
+	cfg := e.projectConfig(p, wt)
+	res := ci.Run(ctx, e.Runner, wt, cfg.Commands, ci.Options{})
+	_, err = e.updateProject(ctx, id, func(p *store.Project) {
+		p.Settings.BaselineGreen = res.OK
+		p.Settings.BaselineLog = ci.Tail(res.Log(), 60000)
+		p.Settings.BaselineAt = store.Now()
+	})
+	if err != nil || res.OK {
+		return err
+	}
+	if e.openCardOfKind(ctx, id, store.KindBaseline) != nil {
+		return nil
+	}
+	c := &store.Card{ProjectID: id, Title: "Fix baseline: CI is red on " + p.DefaultBranch, Kind: store.KindBaseline, Type: "bug", Priority: 0,
+		Description: "CI fails on the default branch before any factory change. Make it green so the Fixer can tell its failures from old ones.\n\nFailing step: " + res.FailedStep + "\n\n" + res.TrimmedLog(4000),
+		AC:          []store.AC{{Given: "the default branch with this change", When: "CI runs every factory.yaml command", Then: "all steps pass"}}}
+	if err := e.CreateCard(ctx, c); err != nil {
+		return err
+	}
+	unlockC := e.lockCard(c.ID)
+	defer unlockC()
+	c.Position = -1
+	return e.move(ctx, c, board.Ready, "system", "baseline is red")
+}
+
+// approveSetup commits the drafts on factory/setup and pushes the branch.
+func (e *Engine) approveSetup(ctx context.Context, c *store.Card, p *store.Project) error {
+	wp := e.wsProject(p)
+	unlock := e.lockProject(p.ID)
+	wt, _, err := e.WS.CreateWorktree(ctx, wp, c.Key)
+	unlock()
+	if err != nil {
+		return err
+	}
+	c.WorktreePath, c.Branch = wt, workspace.Branch(c.Key)
+	for name, content := range e.Drafts(p) {
+		if err := e.Runner.WriteFile(ctx, filepath.Join(wt, ".factory", name), []byte(content)); err != nil {
+			return err
+		}
+	}
+	pointer := "\n\n## thefactory\n\nProject knowledge lives in `.factory/memory/` (project, architecture, conventions, decisions, gotchas). Read the relevant files before changing code.\n"
+	for _, f := range []string{"CLAUDE.md", "AGENTS.md"} {
+		path := filepath.Join(wt, f)
+		cur, _ := sandbox.ReadFile(wt, path)
+		if !strings.Contains(string(cur), ".factory/memory") {
+			text := strings.TrimRight(string(cur), "\n") + pointer
+			if len(cur) == 0 {
+				text = "# " + f + strings.TrimPrefix(pointer, "\n")
+			}
+			e.Runner.WriteFile(ctx, path, []byte(text))
+		}
+	}
+	if _, err := gitx.CommitAll(ctx, e.Runner, wt, "chore: set up thefactory (.factory/)"); err != nil {
+		return err
+	}
+	e.updateProject(ctx, p.ID, func(p *store.Project) { p.Settings.HooksConfirmed = true })
+	return e.pushCard(ctx, c, p, "setup approved")
+}
+
+// ---------------------------------------------------------------- janitor
+
+func (e *Engine) janitor(ctx context.Context) {
+	t := time.NewTicker(5 * time.Minute)
+	defer t.Stop()
+	lastPrune := time.Time{}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		e.checkMerged(ctx)
+		e.cleanWorktrees(ctx)
+		e.maybeLibrarian(ctx)
+		if time.Since(lastPrune) > 24*time.Hour {
+			r := e.Settings.Retention
+			if err := e.Store.Prune(ctx, r.RunsDays, r.EventsDays, r.SignaturesDays); err != nil {
+				e.Log.Error("prune", "err", err)
+			}
+			lastPrune = time.Now()
+		}
+	}
+}
+
+func (e *Engine) checkMerged(ctx context.Context) {
+	cards, err := e.Store.DoneUnmerged(ctx)
+	if err != nil {
+		return
+	}
+	projects := map[int64]*store.Project{} // nil entry: sync failed this pass
+	for _, c := range cards {
+		p, seen := projects[c.ProjectID]
+		if !seen {
+			if p, err = e.Store.GetProject(ctx, c.ProjectID); err == nil {
+				if _, err = e.sync(ctx, p); err != nil {
+					p = nil
+				}
+			}
+			projects[c.ProjectID] = p
+		}
+		if p == nil || !e.WS.Merged(ctx, e.wsProject(p), c.Key) {
+			continue
+		}
+		unlock := e.lockCard(c.ID)
+		if cc, err := e.Store.GetCard(ctx, c.ID); err == nil {
+			cc.Merged = true
+			e.Store.UpdateCard(ctx, cc)
+			e.publishCard(cc)
+		}
+		unlock()
+	}
+}
+
+func (e *Engine) cleanWorktrees(ctx context.Context) {
+	cards, err := e.Store.DoneWithWorktree(ctx)
+	if err != nil {
+		return
+	}
+	maxAge := time.Duration(e.Settings.Retention.WorktreeHours) * time.Hour
+	projects := map[int64]*store.Project{}
+	for _, c := range cards {
+		if c.DoneAt == nil || time.Since(time.UnixMilli(*c.DoneAt)) < maxAge {
+			continue
+		}
+		p := projects[c.ProjectID]
+		if p == nil {
+			if p, err = e.Store.GetProject(ctx, c.ProjectID); err != nil {
+				continue
+			}
+			projects[c.ProjectID] = p
+		}
+		cfg := e.projectConfig(p, c.WorktreePath)
+		e.WS.RunHook(ctx, c.WorktreePath, "before_remove", cfg.Hooks.BeforeRemove, time.Minute)
+		unlock := e.lockProject(p.ID)
+		err := e.WS.RemoveWorktree(ctx, e.wsProject(p), c.Key)
+		unlock()
+		if err != nil {
+			continue
+		}
+		unlockC := e.lockCard(c.ID)
+		if cc, err := e.Store.GetCard(ctx, c.ID); err == nil {
+			cc.WorktreePath = ""
+			e.Store.UpdateCard(ctx, cc)
+		}
+		unlockC()
+	}
+}
+
+// acquire waits for backend slots for a non-card job (onboarding, ideas).
+func (e *Engine) acquire(ctx context.Context, key jobKey, cfg config.Project, rolesNeeded []string) (func(), error) {
+	need := e.slotsFor(nil, cfg, rolesNeeded, false)
+	for !e.tryClaim(key, need) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return func() { e.releaseJob(key) }, nil
+}
+
+// openCardOfKind returns the project's unfinished card of a kind, if any.
+func (e *Engine) openCardOfKind(ctx context.Context, projectID int64, kind string) *store.Card {
+	cards, _ := e.Store.ListCards(ctx, projectID)
+	for _, c := range cards {
+		if c.Kind == kind && c.Column != board.Done {
+			return c
+		}
+	}
+	return nil
+}

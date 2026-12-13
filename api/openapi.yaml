@@ -1,0 +1,772 @@
+openapi: 3.0.3
+info:
+  title: thefactory API
+  version: 1.0.0
+  description: |
+    Board API for thefactory. Served on loopback by default. The TypeScript
+    client in web/src/api is generated from this file; the Go server's
+    responses are checked against it in internal/api tests.
+servers:
+  - url: /
+paths:
+  /api/health:
+    get:
+      operationId: health
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Health" } } } }
+
+  /api/projects:
+    get:
+      operationId: listProjects
+      responses:
+        "200": { description: projects, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Project" } } } } }
+    post:
+      operationId: createProject
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/NewProject" } } }
+      responses:
+        "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/projects/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getProject
+      responses:
+        "200": { description: project, content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: patchProject
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ProjectPatch" } } }
+      responses:
+        "200": { description: project, content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/projects/{id}/columns/{column}/mode:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { name: column, in: path, required: true, schema: { $ref: "#/components/schemas/Column" } }
+    put:
+      operationId: setColumnMode
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [mode], properties: { mode: { type: string, enum: [auto, manual] } } } } }
+      responses:
+        "200": { description: project, content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/projects/{id}/setup:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getSetup
+      responses:
+        "200": { description: setup, content: { application/json: { schema: { $ref: "#/components/schemas/Setup" } } } }
+    put:
+      operationId: saveSetup
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [files], properties: { files: { type: object, additionalProperties: { type: string } } } } } }
+      responses:
+        "200": { description: setup, content: { application/json: { schema: { $ref: "#/components/schemas/Setup" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/projects/{id}/baseline:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: runBaseline
+      responses:
+        "202": { description: started, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+  /api/projects/{id}/onboard:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: rerunOnboarding
+      responses:
+        "202": { description: started, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+  /api/projects/{id}/librarian:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: runLibrarian
+      responses:
+        "201": { description: librarian card, content: { application/json: { schema: { $ref: "#/components/schemas/Card" } } } }
+  /api/projects/{id}/cards:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: listCards
+      responses:
+        "200": { description: cards, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Card" } } } } }
+    post:
+      operationId: createCard
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/NewCard" } } }
+      responses:
+        "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/Card" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/projects/{id}/metrics:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getMetrics
+      responses:
+        "200": { description: metrics, content: { application/json: { schema: { $ref: "#/components/schemas/Metrics" } } } }
+
+  /api/cards/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getCard
+      responses:
+        "200": { description: card, content: { application/json: { schema: { $ref: "#/components/schemas/Card" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: patchCard
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/CardPatch" } } }
+      responses:
+        "200": { description: card, content: { application/json: { schema: { $ref: "#/components/schemas/Card" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteCard
+      responses:
+        "200": { description: deleted, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+  /api/cards/{id}/move:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: moveCard
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to_column]
+              properties:
+                to_column: { $ref: "#/components/schemas/Column" }
+                position: { type: number }
+      responses:
+        "200": { description: card, content: { application/json: { schema: { $ref: "#/components/schemas/Card" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/cards/{id}/thread:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getThread
+      responses:
+        "200": { description: thread, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/ThreadMessage" } } } } }
+    post:
+      operationId: postThread
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [body], properties: { body: { type: string }, kind: { type: string, enum: [answer, note] } } }
+      responses:
+        "201": { description: message, content: { application/json: { schema: { $ref: "#/components/schemas/ThreadMessage" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/cards/{id}/events:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getCardEvents
+      responses:
+        "200": { description: moves, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/CardEvent" } } } } }
+  /api/cards/{id}/runs:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: listRuns
+      responses:
+        "200": { description: runs, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Run" } } } } }
+  /api/cards/{id}/artifacts:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: listArtifacts
+      responses:
+        "200": { description: artifacts, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Artifact" } } } } }
+  /api/cards/{id}/diff:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getDiff
+      responses:
+        "200": { description: unified diff vs the base branch, content: { application/json: { schema: { $ref: "#/components/schemas/Diff" } } } }
+  /api/cards/{id}/plan:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    put:
+      operationId: editPlan
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [markdown], properties: { markdown: { type: string } } } } }
+      responses:
+        "200": { description: saved, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/cards/{id}/retry:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: retryCard
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/cards/{id}/cancel:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: cancelCard
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/cards/{id}/unlock-tests:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: unlockTests
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /api/artifacts/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getArtifact
+      responses:
+        "200": { description: artifact with content, content: { application/json: { schema: { $ref: "#/components/schemas/ArtifactContent" } } } }
+  /api/artifacts/{id}/files/{path}:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { name: path, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getArtifactFile
+      description: Serves a file from an artifact's folder (for example the Playwright HTML report).
+      responses:
+        "200": { description: file }
+
+  /api/gates:
+    get:
+      operationId: listGates
+      parameters:
+        - { name: project_id, in: query, schema: { type: integer, format: int64 } }
+      responses:
+        "200": { description: open gates oldest first, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Gate" } } } } }
+  /api/gates/{id}/approve:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: approveGate
+      requestBody:
+        content: { application/json: { schema: { $ref: "#/components/schemas/GateDecision" } } }
+      responses:
+        "200": { description: gate, content: { application/json: { schema: { $ref: "#/components/schemas/Gate" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/gates/{id}/reject:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: rejectGate
+      requestBody:
+        content: { application/json: { schema: { $ref: "#/components/schemas/GateDecision" } } }
+      responses:
+        "200": { description: gate, content: { application/json: { schema: { $ref: "#/components/schemas/Gate" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /api/runs/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getRun
+      responses:
+        "200": { description: run, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+  /api/runs/{id}/events:
+    parameters:
+      - { $ref: "#/components/parameters/Id" }
+      - { name: after, in: query, schema: { type: integer, format: int64 } }
+      - { name: limit, in: query, schema: { type: integer } }
+    get:
+      operationId: listRunEvents
+      responses:
+        "200": { description: events, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/RunEvent" } } } } }
+  /api/runs/{id}/cancel:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: cancelRun
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /api/backends:
+    get:
+      operationId: listBackends
+      responses:
+        "200": { description: backends, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Backend" } } } } }
+  /api/backends/{name}/check:
+    parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: checkBackend
+      responses:
+        "200": { description: result, content: { application/json: { schema: { $ref: "#/components/schemas/BackendCheck" } } } }
+
+  /api/settings:
+    get:
+      operationId: getSettings
+      responses:
+        "200": { description: settings, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
+    patch:
+      operationId: patchSettings
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SettingsPatch" } } }
+      responses:
+        "200": { description: settings, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /api/ideas:
+    post:
+      operationId: ideaTurn
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_id, message]
+              properties:
+                project_id: { type: integer, format: int64 }
+                session_id: { type: integer, format: int64 }
+                message: { type: string }
+      responses:
+        "202": { description: accepted; the reply arrives on the stream, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaSessionView" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/ideas/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getIdea
+      responses:
+        "200": { description: session, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaSessionView" } } } }
+
+  /api/stream:
+    get:
+      operationId: stream
+      description: Server-sent events. Each `data:` line is a StreamEvent.
+      responses:
+        "200": { description: event stream, content: { text/event-stream: { schema: { $ref: "#/components/schemas/StreamEvent" } } } }
+  /api/terminal:
+    get:
+      operationId: terminal
+      description: |
+        WebSocket. Runs one fixed sign-in command in a PTY as the agent user:
+        cmd=claude-login (claude, then /login), claude-setup-token, codex-login
+        (codex login --device-auth). Output is never logged or stored.
+      parameters:
+        - { name: cmd, in: query, required: true, schema: { type: string, enum: [claude-login, claude-setup-token, codex-login] } }
+      responses:
+        "101": { description: switching protocols }
+
+components:
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+  responses:
+    Error:
+      description: error
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties: { error: { type: string } }
+    Ok:
+      type: object
+      required: [ok]
+      properties: { ok: { type: boolean } }
+    Health:
+      type: object
+      required: [ok, version]
+      properties: { ok: { type: boolean }, version: { type: string } }
+    Column:
+      type: string
+      enum: [todo, ready, planning, building, review, verifying, done, needs_you]
+    Tier:
+      type: string
+      enum: ["", low, medium, high]
+    ProjectSettings:
+      type: object
+      required: [column_modes, hooks_confirmed, greenfield, baseline_green, runs_since_librarian, hooks_found]
+      properties:
+        column_modes: { type: object, additionalProperties: { type: string, enum: [auto, manual] } }
+        hooks_confirmed: { type: boolean }
+        greenfield: { type: boolean }
+        baseline_green: { type: boolean }
+        runs_since_librarian: { type: integer }
+        hooks_found: { type: array, nullable: true, items: { type: string } }
+        baseline_log: { type: string }
+        baseline_at: { type: integer, format: int64 }
+        librarian_seen: { type: array, nullable: true, items: { type: string } }
+    Project:
+      type: object
+      required: [id, name, key_prefix, repo_url, source_path, default_branch, clone_path, settings, status, status_detail, created_at]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        key_prefix: { type: string }
+        repo_url: { type: string }
+        source_path: { type: string }
+        default_branch: { type: string }
+        clone_path: { type: string }
+        settings: { $ref: "#/components/schemas/ProjectSettings" }
+        status: { type: string, enum: [new, cloning, onboarding, ready, error] }
+        status_detail: { type: string }
+        created_at: { type: integer, format: int64 }
+    NewProject:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        repo_url: { type: string }
+        source_path: { type: string, description: "A repo bind-mounted under /mnt/source" }
+        default_branch: { type: string }
+        key_prefix: { type: string }
+        greenfield: { type: boolean }
+    ProjectPatch:
+      type: object
+      properties:
+        default_branch: { type: string }
+        hooks_confirmed: { type: boolean }
+    AC:
+      type: object
+      required: [key, given, when, then, locked]
+      properties:
+        id: { type: integer, format: int64 }
+        key: { type: string }
+        given: { type: string }
+        when: { type: string }
+        then: { type: string }
+        locked: { type: boolean }
+    ACInput:
+      type: object
+      required: [given, when, then]
+      properties:
+        key: { type: string }
+        given: { type: string }
+        when: { type: string }
+        then: { type: string }
+    CardType:
+      type: string
+      enum: [feature, bug, chore, spike]
+    Card:
+      type: object
+      required: [id, project_id, key, title, description, type, priority, labels, column, position, risk_tier, planner_tier, rule_tier,
+        risk_reasons, blocked_by, backend_overrides, run_state, held_for, spec_requested, return_column, review_round, allow_protected,
+        test_author, is_draft, kind, branch, worktree_path, pushed_sha, merged, preview_port, stage_attempt, hint, done_at, created_at,
+        updated_at, acceptance_criteria]
+      properties:
+        id: { type: integer, format: int64 }
+        project_id: { type: integer, format: int64 }
+        key: { type: string }
+        title: { type: string }
+        description: { type: string }
+        type: { $ref: "#/components/schemas/CardType" }
+        priority: { type: integer }
+        labels: { type: array, items: { type: string } }
+        column: { $ref: "#/components/schemas/Column" }
+        position: { type: number }
+        risk_tier: { $ref: "#/components/schemas/Tier" }
+        planner_tier: { $ref: "#/components/schemas/Tier" }
+        rule_tier: { $ref: "#/components/schemas/Tier" }
+        risk_reasons: { type: array, items: { type: string } }
+        blocked_by: { type: array, items: { type: integer, format: int64 } }
+        backend_overrides: { type: object, additionalProperties: { type: string } }
+        run_state: { type: string, enum: [idle, running] }
+        held_for: { type: string }
+        spec_requested: { type: boolean }
+        return_column: { type: string }
+        review_round: { type: integer }
+        allow_protected: { type: boolean }
+        test_author: { type: boolean, nullable: true }
+        is_draft: { type: boolean }
+        kind: { type: string, enum: [normal, initializer, baseline, setup, librarian] }
+        branch: { type: string }
+        worktree_path: { type: string }
+        pushed_sha: { type: string }
+        merged: { type: boolean }
+        preview_port: { type: integer }
+        stage_attempt: { type: integer }
+        hint: { type: string }
+        done_at: { type: integer, format: int64, nullable: true }
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+        acceptance_criteria: { type: array, items: { $ref: "#/components/schemas/AC" } }
+    NewCard:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string }
+        description: { type: string }
+        type: { $ref: "#/components/schemas/CardType" }
+        priority: { type: integer }
+        labels: { type: array, items: { type: string } }
+        blocked_by: { type: array, items: { type: integer, format: int64 } }
+        backend_overrides: { type: object, additionalProperties: { type: string } }
+        test_author: { type: boolean, nullable: true }
+        is_draft: { type: boolean }
+        acceptance_criteria: { type: array, items: { $ref: "#/components/schemas/ACInput" } }
+    CardPatch:
+      type: object
+      properties:
+        title: { type: string }
+        description: { type: string }
+        type: { $ref: "#/components/schemas/CardType" }
+        priority: { type: integer }
+        labels: { type: array, items: { type: string } }
+        blocked_by: { type: array, items: { type: integer, format: int64 } }
+        backend_overrides: { type: object, additionalProperties: { type: string } }
+        risk_tier: { type: string, enum: [low, medium, high], description: Can only raise the tier. }
+        test_author: { type: boolean, nullable: true }
+        allow_protected: { type: boolean }
+        is_draft: { type: boolean }
+        acceptance_criteria: { type: array, items: { $ref: "#/components/schemas/ACInput" } }
+    CardEvent:
+      type: object
+      required: [id, card_id, from_column, to_column, actor, reason, at]
+      properties:
+        id: { type: integer, format: int64 }
+        card_id: { type: integer, format: int64 }
+        from_column: { type: string }
+        to_column: { type: string }
+        actor: { type: string }
+        reason: { type: string }
+        at: { type: integer, format: int64 }
+    ThreadMessage:
+      type: object
+      required: [id, card_id, author, body, kind, at]
+      properties:
+        id: { type: integer, format: int64 }
+        card_id: { type: integer, format: int64 }
+        author: { type: string }
+        body: { type: string }
+        kind: { type: string, enum: [question, answer, note] }
+        at: { type: integer, format: int64 }
+    Run:
+      type: object
+      required: [id, project_id, card_id, role, backend, model, attempt, status, exit_code, error, num_turns, started_at, ended_at, cost_estimate_usd, session_id]
+      properties:
+        id: { type: integer, format: int64 }
+        project_id: { type: integer, format: int64 }
+        card_id: { type: integer, format: int64, nullable: true }
+        role: { type: string }
+        backend: { type: string }
+        model: { type: string }
+        attempt: { type: integer }
+        status: { type: string, enum: [running, succeeded, failed, cancelled, stalled] }
+        exit_code: { type: integer, nullable: true }
+        error: { type: string }
+        num_turns: { type: integer }
+        started_at: { type: integer, format: int64 }
+        ended_at: { type: integer, format: int64, nullable: true }
+        cost_estimate_usd: { type: number }
+        session_id: { type: string }
+    AgentEvent:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [init, text, tool, tool_out, rate_limit, retry, result, stderr, other] }
+        text: { type: string }
+        tool: { type: string }
+        model: { type: string }
+        skills: { type: array, items: { type: string } }
+        reset_at: { type: integer, format: int64 }
+        turn: { type: integer }
+        result:
+          type: object
+          properties:
+            ok: { type: boolean }
+            error: { type: string }
+            text: { type: string }
+            cost_usd: { type: number }
+            num_turns: { type: integer }
+            exit_code: { type: integer }
+            cancelled: { type: boolean }
+            turn_limit: { type: boolean }
+            rate_limited: { type: boolean }
+        raw: {}
+    RunEvent:
+      type: object
+      required: [run_id, seq, type, payload, at]
+      properties:
+        run_id: { type: integer, format: int64 }
+        seq: { type: integer, format: int64 }
+        type: { type: string }
+        payload: { $ref: "#/components/schemas/AgentEvent" }
+        at: { type: integer, format: int64 }
+    Artifact:
+      type: object
+      required: [id, card_id, run_id, kind, name, path, sha256, created_at]
+      properties:
+        id: { type: integer, format: int64 }
+        card_id: { type: integer, format: int64, nullable: true }
+        run_id: { type: integer, format: int64, nullable: true }
+        kind: { type: string }
+        name: { type: string }
+        path: { type: string }
+        sha256: { type: string }
+        created_at: { type: integer, format: int64 }
+    ArtifactContent:
+      allOf:
+        - $ref: "#/components/schemas/Artifact"
+        - type: object
+          required: [content, files]
+          properties:
+            content: { type: string }
+            files: { type: array, items: { type: string }, description: Files in the artifact folder (reports) }
+    Diff:
+      type: object
+      required: [base, diff, files]
+      properties:
+        base: { type: string }
+        diff: { type: string }
+        files:
+          type: array
+          items:
+            type: object
+            required: [path, added, deleted, status]
+            properties: { path: { type: string }, added: { type: integer }, deleted: { type: integer }, status: { type: string } }
+    Gate:
+      type: object
+      required: [id, project_id, card_id, kind, status, return_column, summary, payload, opened_at, decided_by, decided_at, note]
+      properties:
+        id: { type: integer, format: int64 }
+        project_id: { type: integer, format: int64 }
+        card_id: { type: integer, format: int64, nullable: true }
+        kind: { type: string, enum: [spec_questions, plan_approval, push_approval, fixer_exhausted, review_exhausted, memory_proposal, escalation, setup_approval] }
+        status: { type: string, enum: [open, approved, rejected] }
+        return_column: { type: string }
+        summary: { type: string }
+        payload: { type: object, additionalProperties: true }
+        opened_at: { type: integer, format: int64 }
+        decided_by: { type: string }
+        decided_at: { type: integer, format: int64, nullable: true }
+        note: { type: string }
+    GateDecision:
+      type: object
+      properties:
+        action: { type: string, enum: ["", take_over, overrule, close, request_changes, revise], description: Refines approve or reject; see the Gates table in SPEC.md. }
+        note: { type: string }
+    Backend:
+      type: object
+      required: [name, state, version, detail, running, limit]
+      properties:
+        name: { type: string }
+        state: { type: string, enum: [ready, busy, rate_limited, signed_out, not_installed] }
+        version: { type: string }
+        detail: { type: string }
+        running: { type: integer }
+        limit: { type: integer }
+        rate_limited_until: { type: integer, format: int64 }
+        checked_at: { type: integer, format: int64 }
+    BackendCheck:
+      type: object
+      required: [ok, error]
+      properties: { ok: { type: boolean }, error: { type: string } }
+    Settings:
+      type: object
+      required: [port, concurrency, models, retention, preview_ports, stall_minutes, docker_socket, exposed]
+      properties:
+        port: { type: integer }
+        concurrency:
+          type: object
+          required: [per_backend, build]
+          properties: { per_backend: { type: integer }, build: { type: integer } }
+        models: { type: object, additionalProperties: { type: object, additionalProperties: { type: string } } }
+        retention:
+          type: object
+          required: [runs_days, events_days, signatures_days, worktree_hours]
+          properties: { runs_days: { type: integer }, events_days: { type: integer }, signatures_days: { type: integer }, worktree_hours: { type: integer } }
+        preview_ports:
+          type: object
+          required: [from, to]
+          properties: { from: { type: integer }, to: { type: integer } }
+        stall_minutes: { type: integer }
+        docker_socket: { type: boolean }
+        exposed: { type: boolean }
+    SettingsPatch:
+      type: object
+      properties:
+        concurrency:
+          type: object
+          properties: { per_backend: { type: integer, minimum: 1, maximum: 8 }, build: { type: integer, minimum: 1, maximum: 8 } }
+        models: { type: object, additionalProperties: { type: object, additionalProperties: { type: string } } }
+        stall_minutes: { type: integer, minimum: 1 }
+    Setup:
+      type: object
+      required: [project, files, onboarding, hooks_found, baseline_green, baseline_log, setup_card_id, gate_id]
+      properties:
+        project: { $ref: "#/components/schemas/Project" }
+        files: { type: object, additionalProperties: { type: string }, description: "Drafts keyed by path under .factory/ (factory.yaml, memory/*.md)" }
+        onboarding: { type: object, nullable: true, additionalProperties: true }
+        hooks_found: { type: array, items: { type: string } }
+        baseline_green: { type: boolean }
+        baseline_log: { type: string }
+        setup_card_id: { type: integer, format: int64, nullable: true }
+        gate_id: { type: integer, format: int64, nullable: true }
+    IdeaMessage:
+      type: object
+      required: [role, text, at]
+      properties: { role: { type: string }, text: { type: string }, at: { type: integer, format: int64 } }
+    IdeaSessionView:
+      type: object
+      required: [id, project_id, messages, busy, drafts]
+      properties:
+        id: { type: integer, format: int64 }
+        project_id: { type: integer, format: int64 }
+        messages: { type: array, items: { $ref: "#/components/schemas/IdeaMessage" } }
+        busy: { type: boolean }
+        drafts: { type: array, items: { $ref: "#/components/schemas/Card" } }
+    WeeklyMetric:
+      type: object
+      required: [week, done, escape_rate, first_pass_ci_rate, avg_fixer_tries, fixer_limit_share, review_rejection_rate, spec_rejection_rate, human_wait_hours, lead_time_hours, runs, cost_usd]
+      properties:
+        week: { type: string, description: ISO week start date }
+        done: { type: integer }
+        escape_rate: { type: number }
+        first_pass_ci_rate: { type: number }
+        avg_fixer_tries: { type: number }
+        fixer_limit_share: { type: number }
+        review_rejection_rate: { type: number }
+        spec_rejection_rate: { type: number }
+        human_wait_hours: { type: number }
+        lead_time_hours: { type: number }
+        runs: { type: integer }
+        cost_usd: { type: number }
+    UsageRow:
+      type: object
+      required: [role, backend, runs, cost_usd]
+      properties: { role: { type: string }, backend: { type: string }, runs: { type: integer }, cost_usd: { type: number } }
+    Metrics:
+      type: object
+      required: [weeks, usage]
+      properties:
+        weeks: { type: array, items: { $ref: "#/components/schemas/WeeklyMetric" } }
+        usage: { type: array, items: { $ref: "#/components/schemas/UsageRow" } }
+    RunEventLive:
+      description: Data of a run.event stream event.
+      type: object
+      required: [run_id, card_id, seq, event]
+      properties:
+        run_id: { type: integer, format: int64 }
+        card_id: { type: integer, format: int64, nullable: true }
+        seq: { type: integer, format: int64 }
+        event: { $ref: "#/components/schemas/AgentEvent" }
+    IdeaUpdate:
+      description: Data of an idea.updated stream event. Reload drafts with GET /api/ideas/{id}.
+      type: object
+      required: [session, busy]
+      properties:
+        session:
+          type: object
+          required: [id, project_id, messages]
+          properties:
+            id: { type: integer, format: int64 }
+            project_id: { type: integer, format: int64 }
+            messages: { type: array, items: { $ref: "#/components/schemas/IdeaMessage" } }
+        busy: { type: boolean }
+    StreamEvent:
+      description: |
+        One SSE message. All timestamps in this API are Unix milliseconds.
+        data by type: hello {backends: Backend[], version}; card.updated Card;
+        card.deleted {id}; run.event RunEventLive; run.updated Run;
+        backend.status Backend[]; gate.updated Gate; project.updated Project;
+        idea.updated IdeaUpdate; thread.message ThreadMessage; artifact.created Artifact.
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          enum: [hello, card.updated, card.deleted, run.event, run.updated, backend.status, gate.updated, project.updated, idea.updated, thread.message, artifact.created]
+        project_id: { type: integer, format: int64 }
+        data: {}

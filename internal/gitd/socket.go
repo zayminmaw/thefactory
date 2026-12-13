@@ -1,0 +1,91 @@
+package gitd
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// Serve accepts requests on a Unix socket. The socket file is created with
+// mode 0660 so only its owner and group (the server's user) can connect.
+func Serve(ctx context.Context, svc *Service, sock string) error {
+	os.MkdirAll(filepath.Dir(sock), 0o755)
+	os.Remove(sock)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(sock, 0o660); err != nil {
+		return err
+	}
+	go func() { <-ctx.Done(); ln.Close() }()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		go func() {
+			defer conn.Close()
+			var req Request
+			if err := json.NewDecoder(bufio.NewReader(conn)).Decode(&req); err != nil {
+				json.NewEncoder(conn).Encode(Response{Error: "bad request"})
+				return
+			}
+			c, cancel := context.WithTimeout(ctx, 10*time.Minute)
+			defer cancel()
+			resp := svc.Handle(c, req)
+			slog.Info("gitd", "op", req.Op, "project", req.Project, "branch", req.Branch, "ok", resp.OK, "error", resp.Error)
+			json.NewEncoder(conn).Encode(resp)
+		}()
+	}
+}
+
+// Client talks to gitd over its socket.
+type Client struct {
+	Socket    string
+	MirrorDir string
+}
+
+func (c *Client) MirrorPath(project string) string { return filepath.Join(c.MirrorDir, project+".git") }
+
+func (c *Client) call(ctx context.Context, req Request) (Response, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", c.Socket)
+	if err != nil {
+		return Response{}, err
+	}
+	defer conn.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(dl)
+	}
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		return Response{}, err
+	}
+	var resp Response
+	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+		return Response{}, err
+	}
+	if !resp.OK {
+		return resp, errors.New(resp.Error)
+	}
+	return resp, nil
+}
+
+func (c *Client) Sync(ctx context.Context, project, upstream string) error {
+	_, err := c.call(ctx, Request{Op: "sync", Project: project, Upstream: upstream})
+	return err
+}
+
+func (c *Client) Push(ctx context.Context, project, upstream, workRepo, branch string) (string, error) {
+	r, err := c.call(ctx, Request{Op: "push", Project: project, Upstream: upstream, WorkRepo: workRepo, Branch: branch})
+	return r.SHA, err
+}

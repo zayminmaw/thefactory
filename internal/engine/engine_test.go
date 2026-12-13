@@ -1,0 +1,294 @@
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"thefactory/internal/backend"
+	"thefactory/internal/board"
+	"thefactory/internal/bus"
+	"thefactory/internal/config"
+	"thefactory/internal/gitd"
+	"thefactory/internal/gitx"
+	"thefactory/internal/preview"
+	"thefactory/internal/sandbox"
+	"thefactory/internal/store"
+	"thefactory/internal/workspace"
+)
+
+type harness struct {
+	t   *testing.T
+	e   *Engine
+	src string
+	ctx context.Context
+}
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := gitx.Plain{Env: []string{"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"}}.Git(context.Background(), dir, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func newHarness(t *testing.T, handler func(backend.RunSpec) *backend.Result) *harness {
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	os.MkdirAll(src, 0o755)
+	git(t, src, "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(src, "README.md"), []byte("# demo\n"), 0o644)
+	for _, d := range []string{"src", "e2e"} {
+		os.MkdirAll(filepath.Join(src, d), 0o755)
+		os.WriteFile(filepath.Join(src, d, ".keep"), nil, 0o644)
+	}
+	git(t, src, "add", ".")
+	git(t, src, "commit", "-q", "-m", "init")
+
+	skills := filepath.Join(root, "skills")
+	for _, s := range []string{"factory-implement", "factory-review"} {
+		os.MkdirAll(filepath.Join(skills, s), 0o755)
+		os.WriteFile(filepath.Join(skills, s, "SKILL.md"), []byte("---\nname: "+s+"\ndescription: x\n---\n"), 0o644)
+	}
+	st, err := store.Open(filepath.Join(root, "f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	s := config.DefaultSettings()
+	s.DataDir = filepath.Join(root, "data")
+	s.SkillsDir = skills
+	rn := &sandbox.Runner{}
+	pusher := &gitd.Service{Dir: filepath.Join(s.DataDir, "gitd")}
+	ws := &workspace.Manager{DataDir: s.DataDir, SkillsDir: skills, Run: rn, Git: pusher}
+	backs := map[string]backend.Backend{
+		"claude": &backend.Fake{BackendName: "claude", Handler: handler},
+		"codex":  &backend.Fake{BackendName: "codex", Handler: handler},
+	}
+	e := New(st, bus.New(), s, backs, ws, rn, pusher, preview.New(rn, 4100, 4199))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go e.Run(ctx)
+	return &harness{t: t, e: e, src: src, ctx: context.Background()}
+}
+
+func (h *harness) waitFor(what string, cond func() bool) {
+	h.t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	h.t.Fatalf("timed out waiting for %s", what)
+}
+
+func (h *harness) card(id int64) *store.Card {
+	c, err := h.e.Store.GetCard(h.ctx, id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return c
+}
+
+func (h *harness) project() *store.Project {
+	p, err := h.e.CreateProject(h.ctx, NewProject{Name: "demo", SourcePath: h.src})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.waitFor("project ready", func() bool {
+		pp, _ := h.e.Store.GetProject(h.ctx, p.ID)
+		if pp.Status == "error" {
+			h.t.Fatalf("project error: %s", pp.StatusDetail)
+		}
+		return pp.Status == "ready"
+	})
+	p, _ = h.e.Store.GetProject(h.ctx, p.ID)
+	return p
+}
+
+func (h *harness) newCard(p *store.Project, title string) *store.Card {
+	c := &store.Card{ProjectID: p.ID, Title: title, Type: "feature", AC: []store.AC{{Given: "the repo", When: "CI runs", Then: "src/feature.txt exists"}}}
+	if err := h.e.CreateCard(h.ctx, c); err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.e.MoveCard(h.ctx, c.ID, board.Ready, nil); err != nil {
+		h.t.Fatal(err)
+	}
+	return c
+}
+
+func (h *harness) gate(cardID int64, kind string) *store.Gate {
+	var g *store.Gate
+	h.waitFor("gate "+kind, func() bool {
+		g, _ = h.e.Store.OpenGateForCard(h.ctx, cardID)
+		return g != nil && g.Kind == kind
+	})
+	return g
+}
+
+func TestLowRiskCardFlowsToDoneAndPushes(t *testing.T) {
+	h := newHarness(t, nil)
+	p := h.project()
+	// Onboarding opened a setup gate with drafts; approve it.
+	cards, _ := h.e.Store.ListCards(h.ctx, p.ID)
+	if len(cards) != 1 || cards[0].Kind != "setup" {
+		t.Fatalf("want a setup card, got %+v", cards)
+	}
+	setup := cards[0]
+	g := h.gate(setup.ID, "setup_approval")
+	if _, err := h.e.Decide(h.ctx, g.ID, true, GateDecision{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.card(setup.ID); got.Column != board.Done {
+		t.Fatalf("setup card in %s", got.Column)
+	}
+	yaml := git(t, h.src, "show", "factory/"+setup.Key+":.factory/factory.yaml")
+	if !strings.Contains(yaml, "broken.txt") {
+		t.Fatalf("setup branch factory.yaml: %s", yaml)
+	}
+
+	c := h.newCard(p, "Add feature")
+	h.waitFor("card done", func() bool {
+		cc := h.card(c.ID)
+		if cc.Column == board.NeedsYou {
+			g, _ := h.e.Store.OpenGateForCard(h.ctx, c.ID)
+			t.Fatalf("card escalated: %+v", g)
+		}
+		return cc.Column == board.Done
+	})
+	got := h.card(c.ID)
+	if got.PushedSHA == "" || got.RiskTier != "low" {
+		t.Fatalf("card %+v", got)
+	}
+	if out := git(t, h.src, "show", "factory/"+c.Key+":src/feature.txt"); out != "feature" {
+		t.Fatalf("pushed branch content %q", out)
+	}
+	if out := git(t, h.src, "show", "factory/"+c.Key+":CHANGELOG.md"); !strings.Contains(out, "- Feature file ("+c.Key+")") {
+		t.Fatalf("changelog: %s", out)
+	}
+	// The user's checked-out branch is untouched.
+	if git(t, h.src, "rev-parse", "--abbrev-ref", "HEAD") != "main" {
+		t.Fatal("user's checkout changed")
+	}
+	events, _ := h.e.Store.ListCardEvents(h.ctx, c.ID)
+	var path []string
+	for _, ev := range events {
+		if ev.From != ev.To {
+			path = append(path, ev.To)
+		}
+	}
+	want := "todo ready planning building review verifying done"
+	if strings.Join(path, " ") != want {
+		t.Fatalf("path %v, want %s", path, want)
+	}
+	runs, _ := h.e.Store.ListRuns(h.ctx, c.ID)
+	roles := map[string]string{}
+	for _, r := range runs {
+		roles[r.Role] = r.Backend
+	}
+	if roles[RoleReviewer] != "codex" || roles[RoleImplementer] != "claude" {
+		t.Fatalf("cross-vendor review not applied: %v", roles)
+	}
+}
+
+func TestFixerLoopAndMediumPushGate(t *testing.T) {
+	h := newHarness(t, func(s backend.RunSpec) *backend.Result {
+		switch s.Skill {
+		case "factory-implement":
+			os.MkdirAll(filepath.Join(s.Worktree, "src"), 0o755)
+			os.WriteFile(filepath.Join(s.Worktree, "src", "feature.txt"), []byte("feature\n"), 0o644)
+			os.WriteFile(filepath.Join(s.Worktree, "broken.txt"), []byte("x"), 0o644) // CI fails on this
+			backend.FakeGit(s.Worktree, "add", "-A")
+			backend.FakeGit(s.Worktree, "commit", "-q", "-m", "impl")
+			return backend.FakeResult(map[string]any{"summary": "done", "notes_for_fixer": "I left broken.txt", "questions": []string{}})
+		case "factory-plan":
+			return backend.FakeResult(map[string]any{"summary": "s", "approach": "a", "steps": []string{}, "files": []string{"src/feature.txt"},
+				"test_plan": []string{}, "ac_coverage": []any{}, "risk_tier": "medium", "risk_reasons": []string{"planner thinks medium"}, "questions": []string{}})
+		}
+		return nil
+	})
+	p := h.project()
+	c := h.newCard(p, "Needs a fix")
+	g := h.gate(c.ID, "push_approval")
+	got := h.card(c.ID)
+	if got.RiskTier != "medium" || got.ReturnColumn != board.Done {
+		t.Fatalf("card %+v", got)
+	}
+	runs, _ := h.e.Store.ListRuns(h.ctx, c.ID)
+	fixers := 0
+	for _, r := range runs {
+		if r.Role == RoleFixer {
+			fixers++
+		}
+	}
+	if fixers != 1 {
+		t.Fatalf("want one fixer run, got %d", fixers)
+	}
+	if _, err := h.e.Decide(h.ctx, g.ID, true, GateDecision{}); err != nil {
+		t.Fatal(err)
+	}
+	if h.card(c.ID).Column != board.Done {
+		t.Fatal("not done after push approval")
+	}
+}
+
+func TestSpecQuestionsAndProtectedPaths(t *testing.T) {
+	asked := false
+	h := newHarness(t, func(s backend.RunSpec) *backend.Result {
+		switch s.Skill {
+		case "factory-spec-check":
+			if !asked {
+				asked = true
+				return backend.FakeResult(map[string]any{"status": "questions", "summary": "unclear", "questions": []string{"Which color?"}})
+			}
+		case "factory-implement":
+			os.MkdirAll(filepath.Join(s.Worktree, ".github"), 0o755)
+			os.WriteFile(filepath.Join(s.Worktree, ".github", "ci.yml"), []byte("x"), 0o644)
+			backend.FakeGit(s.Worktree, "add", "-A")
+			backend.FakeGit(s.Worktree, "commit", "-q", "-m", "sneaky")
+			return backend.FakeResult(map[string]any{"summary": "done", "notes_for_fixer": "", "questions": []string{}})
+		}
+		return nil
+	})
+	p := h.project()
+	c := h.newCard(p, "Color it")
+	g := h.gate(c.ID, "spec_questions")
+	thread, _ := h.e.Store.ListThread(h.ctx, c.ID)
+	if len(thread) == 0 || thread[0].Body != "Which color?" {
+		t.Fatalf("thread %+v", thread)
+	}
+	h.e.PostThread(h.ctx, c.ID, "Blue.", "answer")
+	h.e.Decide(h.ctx, g.ID, true, GateDecision{})
+	g2 := h.gate(c.ID, "escalation")
+	if !strings.Contains(g2.Summary, "protected paths") {
+		t.Fatalf("want protected-path escalation, got %s", g2.Summary)
+	}
+	// Moving the card back to To do by hand closes the gate.
+	if _, err := h.e.MoveCard(h.ctx, c.ID, board.ToDo, nil); err != nil {
+		t.Fatal(err)
+	}
+	if g3, _ := h.e.Store.GetGate(h.ctx, g2.ID); g3.Status != "rejected" {
+		t.Fatalf("gate %s", g3.Status)
+	}
+}
+
+func TestChangelog(t *testing.T) {
+	doc := AddChangelogEntry("", "Added", "One")
+	doc = AddChangelogEntry(doc, "Added", "Two")
+	doc = AddChangelogEntry(doc, "Fixed", "Three")
+	doc += "\n## [1.0.0] - 2026-01-01\n### Added\n- Old\n"
+	doc = AddChangelogEntry(doc, "Fixed", "Four")
+	again := AddChangelogEntry(RemoveChangelogEntry(AddChangelogEntry("", "Added", "X (K-1)"), "K-1"), "Fixed", "Y (K-1)")
+	if strings.Contains(again, "X (K-1)") || strings.Contains(again, "### Added") || !strings.Contains(again, "- Y (K-1)") {
+		t.Fatal(again)
+	}
+	if strings.Count(doc, "### Added") != 2 || !strings.Contains(doc, "### Fixed\n- Four\n- Three") || !strings.Contains(doc, "- Two\n- One") {
+		t.Fatal(doc)
+	}
+}

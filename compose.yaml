@@ -1,0 +1,45 @@
+# thefactory: `docker compose up -d`, then open http://localhost:7777
+#
+# Put (or symlink) the repos you want the factory to work on under ./sources,
+# or set FACTORY_SOURCE to a parent folder such as ~/code. They appear in the
+# container at /mnt/source/<name>.
+services:
+  factory:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    image: thefactory:local
+    restart: unless-stopped
+    ports:
+      # Loopback only. Exposing the board on the network needs
+      # network.exposed and a password in /data/settings.yaml.
+      - "127.0.0.1:7777:7777"
+      # Card previews.
+      - "127.0.0.1:4100-4199:4100-4199"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Set to the uid that owns your repos (`id -u`) on Linux hosts.
+      FACTORY_GIT_UID: ${FACTORY_GIT_UID:-}
+      # Opt-in egress firewall; also uncomment cap_add below.
+      FACTORY_FIREWALL: ${FACTORY_FIREWALL:-0}
+    volumes:
+      - factory-data:/data
+      # The agent user's home: the claude and codex CLIs keep their own sign-in
+      # files here. The factory never reads them.
+      - agent-home:/home/agent
+      - playwright-browsers:/ms-playwright
+      - ${FACTORY_SOURCE:-./sources}:/mnt/source
+      # Optional SSH deploy key for pushing to remotes: keys/id_ed25519 (and
+      # keys/known_hosts). Only the factory-git user can read the copy.
+      - ./keys:/keys:ro
+      # Off by default: mounting the Docker socket gives agents control of
+      # the host's Docker. Only for projects that need `services`.
+      # - /var/run/docker.sock:/var/run/docker.sock
+    # cap_add: [NET_ADMIN, NET_RAW]   # needed for FACTORY_FIREWALL=1
+
+volumes:
+  factory-data:
+  agent-home:
+  playwright-browsers:

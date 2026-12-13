@@ -1,0 +1,117 @@
+package workspace
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"thefactory/internal/gitd"
+	"thefactory/internal/gitx"
+	"thefactory/internal/sandbox"
+)
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := gitx.Plain{Env: []string{"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"}}.Git(context.Background(), dir, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func setup(t *testing.T, withCommit bool) (*Manager, Project, string) {
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	os.MkdirAll(src, 0o755)
+	git(t, src, "init", "-q", "-b", "main")
+	if withCommit {
+		os.WriteFile(filepath.Join(src, "a.txt"), []byte("a"), 0o644)
+		git(t, src, "add", ".")
+		git(t, src, "commit", "-q", "-m", "init")
+	}
+	skills := filepath.Join(root, "skills")
+	for _, s := range []string{"factory-implement", "factory-review", "other"} {
+		os.MkdirAll(filepath.Join(skills, s), 0o755)
+		os.WriteFile(filepath.Join(skills, s, "SKILL.md"), []byte("---\nname: "+s+"\n---\n"), 0o644)
+	}
+	m := &Manager{DataDir: filepath.Join(root, "data"), SkillsDir: skills, Run: &sandbox.Runner{},
+		Git: &gitd.Service{Dir: filepath.Join(root, "data", "gitd")}}
+	return m, Project{Name: "demo", Upstream: src, DefaultBranch: "main"}, src
+}
+
+func TestWorktreeLifecycle(t *testing.T) {
+	ctx := context.Background()
+	m, p, _ := setup(t, true)
+	if err := m.Sync(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	wt, created, err := m.CreateWorktree(ctx, p, "FAC-1")
+	if err != nil || !created {
+		t.Fatal(err)
+	}
+	if got := git(t, wt, "rev-parse", "--abbrev-ref", "HEAD"); got != "factory/FAC-1" {
+		t.Fatalf("branch %s", got)
+	}
+	for _, d := range []string{".claude/skills/factory-review", ".agents/skills/factory-implement"} {
+		if _, err := os.Stat(filepath.Join(wt, d, "SKILL.md")); err != nil {
+			t.Fatalf("skill link %s: %v", d, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(wt, ".claude/skills/other")); err == nil {
+		t.Fatal("non-factory skill linked")
+	}
+	os.MkdirAll(RunDir(wt, 7), 0o755)
+	os.WriteFile(filepath.Join(RunDir(wt, 7), "context.md"), []byte("x"), 0o644)
+	if st := git(t, wt, "status", "--porcelain"); st != "" {
+		t.Fatalf("worktree not clean: %q", st)
+	}
+	// Reuse.
+	if _, created, err := m.CreateWorktree(ctx, p, "FAC-1"); err != nil || created {
+		t.Fatalf("reuse: %v %v", created, err)
+	}
+	if err := m.RemoveWorktree(ctx, p, "FAC-1"); err != nil {
+		t.Fatal(err)
+	}
+	// Recreate from the kept branch.
+	if _, created, err := m.CreateWorktree(ctx, p, "FAC-1"); err != nil || !created {
+		t.Fatalf("recreate: %v %v", created, err)
+	}
+}
+
+func TestGreenfieldOrphanWorktree(t *testing.T) {
+	ctx := context.Background()
+	m, p, _ := setup(t, false)
+	if err := m.Sync(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if m.HasCommits(ctx, p) {
+		t.Fatal("empty repo has commits?")
+	}
+	wt, _, err := m.CreateWorktree(ctx, p, "FAC-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(wt, "README.md"), []byte("hi"), 0o644)
+	if ok, err := gitx.CommitAll(ctx, m.Run, wt, "init"); err != nil || !ok {
+		t.Fatalf("commit: %v", err)
+	}
+}
+
+func TestSkillOverride(t *testing.T) {
+	ctx := context.Background()
+	m, p, src := setup(t, true)
+	os.MkdirAll(filepath.Join(src, ".factory/skills/factory-review"), 0o755)
+	os.WriteFile(filepath.Join(src, ".factory/skills/factory-review/SKILL.md"), []byte("override"), 0o644)
+	git(t, src, "add", ".")
+	git(t, src, "commit", "-q", "-m", "override")
+	m.Sync(ctx, p)
+	wt, _, err := m.CreateWorktree(ctx, p, "FAC-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(wt, ".claude/skills/factory-review/SKILL.md"))
+	if string(b) != "override" {
+		t.Fatalf("override not linked: %q", b)
+	}
+}

@@ -1,0 +1,1078 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"thefactory/internal/board"
+	"thefactory/internal/ci"
+	"thefactory/internal/config"
+	"thefactory/internal/gitx"
+	"thefactory/internal/memory"
+	"thefactory/internal/preview"
+	"thefactory/internal/risk"
+	"thefactory/internal/sandbox"
+	"thefactory/internal/store"
+	"thefactory/internal/workspace"
+)
+
+// stageEnv bundles what most stages load first.
+type stageEnv struct {
+	card       *store.Card
+	proj       *store.Project
+	wp         workspace.Project
+	cfg        config.Project
+	wt         string
+	hasCommits bool // origin/<default> exists; set by sync
+}
+
+func (se *stageEnv) base() string { return workspace.BaseRef(se.wp) }
+
+func (e *Engine) load(ctx context.Context, cardID int64) (*stageEnv, error) {
+	c, p, err := e.cardAndProject(ctx, cardID)
+	if err != nil {
+		return nil, err
+	}
+	return &stageEnv{card: c, proj: p, wp: e.wsProject(p), wt: c.WorktreePath}, nil
+}
+
+// sync refreshes the mirror and the clone, serialized per project, and
+// reports whether the default branch has commits yet.
+func (e *Engine) sync(ctx context.Context, p *store.Project) (bool, error) {
+	unlock := e.lockProject(p.ID)
+	defer unlock()
+	wp := e.wsProject(p)
+	if err := e.WS.Sync(ctx, wp); err != nil {
+		return false, err
+	}
+	has := e.WS.HasCommits(ctx, wp)
+	if has {
+		// Keep the clone's checkout at the default branch for read-only roles.
+		e.Runner.Git(ctx, e.WS.RepoPath(p.Name), "checkout", "-q", "-f", "-B", p.DefaultBranch, "origin/"+p.DefaultBranch)
+	}
+	return has, nil
+}
+
+// ensureWorktree syncs, creates the card's worktree (running after_create)
+// if needed, records it on the card and loads factory.yaml from it.
+func (e *Engine) ensureWorktree(ctx context.Context, se *stageEnv, gen int64) error {
+	has, err := e.sync(ctx, se.proj)
+	if err != nil {
+		return err
+	}
+	se.hasCommits = has
+	unlock := e.lockProject(se.proj.ID)
+	wt, created, err := e.WS.CreateWorktree(ctx, se.wp, se.card.Key)
+	unlock()
+	if err != nil {
+		return err
+	}
+	se.wt = wt
+	se.cfg = e.projectConfig(se.proj, wt)
+	if created {
+		if out, err := e.WS.RunHook(ctx, wt, "after_create", se.cfg.Hooks.AfterCreate, 10*time.Minute); err != nil {
+			e.artifact(ctx, se.card.ID, 0, "ci_log", "after_create hook", []byte(out), "")
+			return err
+		}
+	}
+	if se.card.WorktreePath != wt {
+		se.card.WorktreePath, se.card.Branch = wt, workspace.Branch(se.card.Key)
+		return e.updateCard(ctx, se.card.ID, gen, func(c *store.Card) { c.WorktreePath, c.Branch = se.card.WorktreePath, se.card.Branch })
+	}
+	return nil
+}
+
+func (e *Engine) memorySection(dir string, texts ...string) section {
+	secs := memory.Load(dir)
+	return section{Title: "Project memory (.factory/memory, excerpts)", Body: memory.Select(secs, memory.Keywords(texts...), 12000), Data: true}
+}
+
+func hintSection(c *store.Card) section {
+	return section{Title: "Hint from the human", Body: c.Hint, Data: true}
+}
+
+func cardText(c *store.Card) string {
+	var b strings.Builder
+	b.WriteString(c.Title + "\n" + c.Description + "\n")
+	for _, a := range c.AC {
+		b.WriteString(a.Given + " " + a.When + " " + a.Then + "\n")
+	}
+	return b.String()
+}
+
+func (e *Engine) threadSection(ctx context.Context, cardID int64) section {
+	msgs, _ := e.Store.ListThread(ctx, cardID)
+	var b strings.Builder
+	for _, m := range msgs {
+		if m.Kind == "note" && m.Author == "system" {
+			continue
+		}
+		fmt.Fprintf(&b, "- [%s, %s] %s\n", m.Author, m.Kind, strings.ReplaceAll(m.Body, "\n", "\n  "))
+	}
+	return section{Title: "Card thread: questions and answers", Body: b.String(), Data: true}
+}
+
+func (e *Engine) repoSummary(ctx context.Context, dir string) section {
+	out, _ := e.Runner.Git(ctx, dir, "ls-files")
+	files := strings.Split(out, "\n")
+	top := map[string]int{}
+	for _, f := range files {
+		if f != "" {
+			top[strings.SplitN(f, "/", 2)[0]]++
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d tracked files. Top-level entries:\n", len(files))
+	for _, k := range slices.Sorted(maps.Keys(top)) {
+		fmt.Fprintf(&b, "- %s (%d)\n", k, top[k])
+	}
+	return section{Title: "Repo summary", Body: b.String()}
+}
+
+// askHuman posts questions to the thread and moves the card to Needs you.
+func (e *Engine) askHuman(ctx context.Context, cardID, gen int64, role, returnCol string, qs []string) error {
+	kind := "escalation"
+	if role == RoleSpecChecker {
+		kind = "spec_questions"
+	}
+	for _, q := range qs {
+		e.note(ctx, cardID, role, "question", q)
+	}
+	return e.stop(ctx, cardID, gen, kind, returnCol, fmt.Sprintf("%s has %d question(s)", role, len(qs)), map[string]any{"questions": qs, "role": role})
+}
+
+// guardStop escalates a failed guard (protected paths, locked tests, services).
+func (e *Engine) guardStop(ctx context.Context, cardID, gen int64, col string, err error) error {
+	return e.stop(ctx, cardID, gen, "escalation", col, err.Error(), map[string]string{"guard": err.Error()})
+}
+
+// ---------------------------------------------------------------- To do
+
+func lintCard(c *store.Card) []string {
+	var issues []string
+	if len(c.AC) == 0 {
+		issues = append(issues, "The card has no acceptance criteria. Add at least one Given/When/Then line.")
+	}
+	if c.Type == "" {
+		issues = append(issues, "The card has no type (feature, bug, chore or spike).")
+	}
+	for _, a := range c.AC {
+		if strings.TrimSpace(a.Then) == "" {
+			issues = append(issues, a.Key+" has no Then clause.")
+		}
+	}
+	return issues
+}
+
+func (e *Engine) stageSpecCheck(ctx context.Context, cardID, gen int64) error {
+	se, err := e.load(ctx, cardID)
+	if err != nil {
+		return err
+	}
+	if issues := lintCard(se.card); len(issues) > 0 {
+		return e.askHuman(ctx, cardID, gen, RoleSpecChecker, board.ToDo, issues)
+	}
+	if _, err := e.sync(ctx, se.proj); err != nil {
+		return err
+	}
+	repo := e.WS.RepoPath(se.proj.Name)
+	se.cfg = e.projectConfig(se.proj, repo)
+	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleSpecChecker, Dir: repo,
+		Prompt:   "Check whether this card is ready to plan and build. Return pass, or the questions a human must answer first.",
+		Sections: []section{e.threadSection(ctx, cardID), e.repoSummary(ctx, repo), e.memorySection(repo, cardText(se.card))}})
+	if err != nil {
+		return err
+	}
+	var out specOut
+	if err := res.decode(&out); err != nil {
+		return err
+	}
+	e.artifact(ctx, cardID, res.RunID, "spec", "spec.json", res.Result.Structured, "")
+	qs := res.Questions
+	if out.Status != "pass" || len(qs) > 0 {
+		if len(qs) == 0 {
+			qs = []string{out.Summary}
+		}
+		return e.askHuman(ctx, cardID, gen, RoleSpecChecker, board.ToDo, qs)
+	}
+	return e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
+		c.SpecRequested = false
+		return e.move(ctx, c, board.Ready, RoleSpecChecker, "spec check passed")
+	})
+}
+
+// ---------------------------------------------------------------- Ready
+
+func (e *Engine) stageDispatchReady(ctx context.Context, cardID, gen int64) error {
+	var held bool
+	err := e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
+		if err := e.advance(ctx, p, c, board.Planning, "scheduler", "dependencies done and a slot is free"); err != nil {
+			return err
+		}
+		held = c.HeldFor != ""
+		return nil
+	})
+	if err != nil || held {
+		return err
+	}
+	return e.stagePlanning(ctx, cardID, gen)
+}
+
+// ---------------------------------------------------------------- Planning
+
+func (e *Engine) baseTopLevel(ctx context.Context, se *stageEnv) map[string]bool {
+	if !se.hasCommits {
+		return nil
+	}
+	out, err := e.Runner.Git(ctx, e.WS.RepoPath(se.proj.Name), "ls-tree", "--name-only", se.base())
+	if err != nil {
+		return nil
+	}
+	m := map[string]bool{}
+	for _, l := range strings.Split(out, "\n") {
+		if l != "" {
+			m[l] = true
+		}
+	}
+	return m
+}
+
+func renderPlan(c *store.Card, p planOut, tier string, reasons []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Plan for %s: %s\n\n%s\n\n## Approach\n\n%s\n\n## Steps\n\n", c.Key, c.Title, p.Summary, p.Approach)
+	for i, s := range p.Steps {
+		fmt.Fprintf(&b, "%d. %s\n", i+1, s)
+	}
+	b.WriteString("\n## Files touched\n\n")
+	for _, f := range p.Files {
+		fmt.Fprintf(&b, "- `%s`\n", f)
+	}
+	b.WriteString("\n## Test plan\n\n")
+	for _, t := range p.TestPlan {
+		fmt.Fprintf(&b, "- %s\n", t)
+	}
+	b.WriteString("\n## Acceptance criteria coverage\n\n")
+	for _, a := range p.ACCoverage {
+		fmt.Fprintf(&b, "- %s: %s\n", a.AC, a.How)
+	}
+	fmt.Fprintf(&b, "\n## Risk\n\nPlanner said **%s**. Final tier: **%s**.\n\n", p.RiskTier, tier)
+	for _, r := range append(p.RiskReasons, reasons...) {
+		fmt.Fprintf(&b, "- %s\n", r)
+	}
+	return b.String()
+}
+
+func (e *Engine) stagePlanning(ctx context.Context, cardID, gen int64) error {
+	se, err := e.load(ctx, cardID)
+	if err != nil {
+		return err
+	}
+	if err := e.ensureWorktree(ctx, se, gen); err != nil {
+		return err
+	}
+	sections := []section{e.threadSection(ctx, cardID), e.repoSummary(ctx, se.wt), e.memorySection(se.wt, cardText(se.card))}
+	if prev, err := e.Store.LatestArtifact(ctx, cardID, "plan"); err == nil {
+		sections = append(sections, section{Title: "Previous plan (rejected or being revised)", Body: string(prev.Blob), Data: true})
+	}
+	sections = append(sections, hintSection(se.card))
+	if se.card.Kind == store.KindInitializer {
+		sections = append(sections, initializerSection())
+	}
+	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RolePlanner, Dir: se.wt,
+		Prompt: "Write the implementation plan for this card.", Sections: sections})
+	if err != nil {
+		return err
+	}
+	var plan planOut
+	if err := res.decode(&plan); err != nil {
+		return err
+	}
+	if len(res.Questions) > 0 {
+		return e.askHuman(ctx, cardID, gen, RolePlanner, board.Planning, res.Questions)
+	}
+	// The card's own tier is a floor (set at creation for setup cards, or
+	// raised by a human); nothing the Planner says can lower it.
+	ruleTier, reasons := risk.EvaluatePlan(se.cfg, plan.Files, e.baseTopLevel(ctx, se))
+	tier := board.MaxTier(plan.RiskTier, ruleTier, se.card.RiskTier)
+	md := renderPlan(se.card, plan, tier, reasons)
+	e.artifact(ctx, cardID, res.RunID, "plan", "plan.md", []byte(md), "")
+	e.artifact(ctx, cardID, res.RunID, "plan_json", "plan.json", res.Result.Structured, "")
+	err = e.updateCard(ctx, cardID, gen, func(c *store.Card) {
+		c.PlannerTier, c.RuleTier, c.RiskTier = plan.RiskTier, ruleTier, tier
+		c.RiskReasons = mergeReasons(c.RiskReasons, plan.RiskReasons, reasons)
+		c.Hint = ""
+	})
+	if err != nil {
+		return err
+	}
+	se.card.RiskTier = tier
+	if testAuthorOn(se.cfg, se.card) {
+		if err := e.runTestAuthor(ctx, se, gen, md); err != nil {
+			return err
+		}
+	}
+	if tier == board.TierHigh {
+		return e.stop(ctx, cardID, gen, "plan_approval", board.Building, "high-risk plan needs approval", map[string]any{"tier": tier})
+	}
+	return e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
+		return e.advance(ctx, p, c, board.Building, RolePlanner, "plan ready ("+tier+" risk)")
+	})
+}
+
+// mergeReasons appends reasons, dropping duplicates (re-planning repeats them).
+func mergeReasons(lists ...[]string) []string {
+	var out []string
+	for _, l := range lists {
+		for _, r := range l {
+			if !slices.Contains(out, r) {
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
+func initializerSection() section {
+	return section{Title: "Initializer card", Body: `This card sets up a new project from nothing. The result must include:
+- the chosen stack scaffolded and building,
+- a unit test runner with at least one passing test,
+- Playwright with one E2E test against the running app,
+- .factory/factory.yaml with commands (setup, lint, typecheck, test, test_related, build, e2e) and preview (start with {port}, ready_url, smoke),
+- an init.sh that installs dependencies and starts the app,
+- CLAUDE.md and AGENTS.md that point to .factory/memory/,
+- .factory/memory/project.md (use the draft below if present), architecture.md and conventions.md.`}
+}
+
+// ---------------------------------------------------------------- Test Author
+
+func (e *Engine) runTestAuthor(ctx context.Context, se *stageEnv, gen int64, planMD string) error {
+	holdout := se.cfg.Roles.TestAuthor.Mode == "holdout"
+	dir := se.wt
+	key := se.card.Key
+	if holdout {
+		// Write tests in a throwaway worktree so the card branch never sees them.
+		unlock := e.lockProject(se.proj.ID)
+		hd, _, err := e.WS.CreateWorktree(ctx, se.wp, key+"-holdout")
+		unlock()
+		if err != nil {
+			return err
+		}
+		dir = hd
+		defer func() {
+			unlock := e.lockProject(se.proj.ID)
+			e.WS.RemoveWorktree(context.Background(), se.wp, key+"-holdout")
+			e.Runner.Git(context.Background(), e.WS.RepoPath(se.proj.Name), "branch", "-D", workspace.Branch(key+"-holdout"))
+			unlock()
+		}()
+	}
+	before, _ := gitx.Head(ctx, e.Runner, dir)
+	feedback := ""
+	for attempt := 1; attempt <= 2; attempt++ {
+		sections := []section{{Title: "Plan", Body: planMD, Data: true}, e.memorySection(dir, cardText(se.card))}
+		if feedback != "" {
+			sections = append(sections, section{Title: "Problem with your previous tests", Body: feedback})
+		}
+		res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleTestAuthor, Dir: dir,
+			Prompt:   "Write Playwright E2E tests mapped to the acceptance criteria. They must fail now, before the feature exists. Commit them.",
+			Sections: sections, Attempt: attempt})
+		if err != nil {
+			return err
+		}
+		if len(res.Questions) > 0 {
+			return e.askHuman(ctx, se.card.ID, gen, RoleTestAuthor, board.Planning, res.Questions)
+		}
+		gitx.CommitAll(ctx, e.Runner, dir, fmt.Sprintf("%s: contract tests", key))
+		files, _ := e.filesSince(ctx, dir, before)
+		if len(files) == 0 {
+			feedback = "You did not add any test files."
+			continue
+		}
+		hashes := map[string]string{}
+		for _, f := range files {
+			b, err := sandbox.ReadFile(dir, filepath.Join(dir, f))
+			if err == nil {
+				hashes[f] = sha(b)
+			}
+		}
+		// The tests must fail before code exists.
+		passed, log := e.quickTestRun(ctx, se, dir)
+		if passed {
+			feedback = "The tests passed before any implementation exists, so they do not test the new behavior. Make them fail now:\n" + ci.Tail(log, 3000)
+			continue
+		}
+		hb, _ := json.Marshal(contractTests{Mode: se.cfg.Roles.TestAuthor.Mode, Files: hashes})
+		e.artifact(ctx, se.card.ID, res.RunID, "contract_tests", "contract-tests.json", hb, "")
+		if holdout {
+			hdir := e.WS.HoldoutDir(se.proj.Name, key)
+			e.Runner.RemoveAll(ctx, hdir)
+			for f := range hashes {
+				b, err := sandbox.ReadFile(dir, filepath.Join(dir, f))
+				if err == nil {
+					e.Runner.WriteFile(ctx, filepath.Join(hdir, f), b)
+				}
+			}
+		}
+		return nil
+	}
+	return e.stop(ctx, se.card.ID, gen, "escalation", board.Planning, "Test Author could not produce failing contract tests: "+feedback, nil)
+}
+
+// filesSince lists files changed by commits after base (or all tracked files
+// for an orphan branch with no base).
+func (e *Engine) filesSince(ctx context.Context, dir, base string) ([]string, error) {
+	var out string
+	var err error
+	if base == "" {
+		out, err = e.Runner.Git(ctx, dir, "ls-files")
+	} else {
+		out, err = e.Runner.Git(ctx, dir, "diff", "--name-only", "--diff-filter=AM", base, "HEAD")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, risk.HandoffDir) {
+			files = append(files, l)
+		}
+	}
+	return files, nil
+}
+
+// quickTestRun runs the E2E command (against a preview when configured) or
+// the test command, and reports whether it passed.
+func (e *Engine) quickTestRun(ctx context.Context, se *stageEnv, dir string) (bool, string) {
+	cmds := se.cfg.Commands
+	if cmds.Setup != "" {
+		e.Runner.Shell(ctx, dir, nil, 10*time.Minute, cmds.Setup)
+	}
+	if cmds.E2E != "" && se.cfg.Preview.Start != "" {
+		key := previewKey("tests", se.card.ID)
+		port, log, err := e.Previews.Start(ctx, key, dir, se.cfg.Preview.Start, se.cfg.Preview.ReadyURL, nil)
+		defer e.Previews.Stop(key)
+		if err != nil {
+			return false, "preview failed: " + err.Error() + "\n" + log
+		}
+		base := fmt.Sprintf("http://localhost:%d", port)
+		out, code, _ := e.Runner.Shell(ctx, dir, []string{"BASE_URL=" + base, "PLAYWRIGHT_BASE_URL=" + base, "CI=1"}, 10*time.Minute, cmds.E2E)
+		return code == 0, out
+	}
+	cmd := cmds.E2E
+	if cmd == "" {
+		cmd = cmds.Test
+	}
+	if cmd == "" {
+		return false, "no test command configured"
+	}
+	out, code, _ := e.Runner.Shell(ctx, dir, []string{"CI=1"}, 10*time.Minute, cmd)
+	return code == 0, out
+}
+
+// ---------------------------------------------------------------- Building
+
+// guardChecks fails the run if protected paths or locked contract tests
+// changed.
+func (e *Engine) guardChecks(ctx context.Context, se *stageEnv) error {
+	files, err := e.changedFiles(ctx, se)
+	if err != nil {
+		return err
+	}
+	if !se.card.AllowProtected {
+		if v := risk.ProtectedViolations(se.cfg, files); len(v) > 0 {
+			return fmt.Errorf("changed protected paths without permission: %s", strings.Join(v, ", "))
+		}
+	}
+	for f, h := range e.lockedTests(ctx, se.card.ID) {
+		b, err := sandbox.ReadFile(se.wt, filepath.Join(se.wt, f))
+		if err != nil || sha(b) != h {
+			return fmt.Errorf("locked contract test changed or removed: %s. Only a human can unlock it", f)
+		}
+	}
+	return nil
+}
+
+func (e *Engine) changedFiles(ctx context.Context, se *stageEnv) ([]string, error) {
+	if !se.hasCommits {
+		return e.filesSince(ctx, se.wt, "")
+	}
+	return gitx.ChangedFiles(ctx, e.Runner, se.wt, se.base(), "HEAD")
+}
+
+func (e *Engine) planSection(ctx context.Context, cardID int64) section {
+	if a, err := e.Store.LatestArtifact(ctx, cardID, "plan"); err == nil {
+		return section{Title: "Plan (plan.md)", Body: string(a.Blob), Data: true}
+	}
+	return section{}
+}
+
+func (e *Engine) lastReviewSection(ctx context.Context, cardID int64) section {
+	a, err := e.Store.LatestArtifact(ctx, cardID, "review")
+	if err != nil {
+		return section{}
+	}
+	var r reviewOut
+	if json.Unmarshal(a.Blob, &r) != nil || r.Passed() {
+		return section{}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n\n", r.Summary)
+	for _, f := range r.Findings {
+		fmt.Fprintf(&b, "- [%s] %s:%d %s (%s): %s\n", f.Severity, f.File, f.Line, f.Title, f.AC, f.Detail)
+	}
+	for _, a := range r.ACResults {
+		if a.Status != "met" {
+			fmt.Fprintf(&b, "- %s is %s: %s\n", a.AC, a.Status, a.Evidence)
+		}
+	}
+	return section{Title: "Review findings to address", Body: b.String(), Data: true}
+}
+
+func (e *Engine) stageBuilding(ctx context.Context, cardID, gen int64) error {
+	se, err := e.load(ctx, cardID)
+	if err != nil {
+		return err
+	}
+	if err := e.ensureWorktree(ctx, se, gen); err != nil {
+		return err
+	}
+	if se.card.Kind == store.KindLibrarian {
+		return e.stageLibrarian(ctx, se, gen)
+	}
+	if out, err := e.WS.RunHook(ctx, se.wt, "before_run", se.cfg.Hooks.BeforeRun, time.Minute); err != nil {
+		return fmt.Errorf("%v: %s", err, ci.Tail(out, 2000))
+	}
+	sections := []section{e.planSection(ctx, cardID), e.lastReviewSection(ctx, cardID), e.threadSection(ctx, cardID),
+		e.memorySection(se.wt, cardText(se.card)), hintSection(se.card)}
+	if se.card.Kind == store.KindInitializer {
+		sections = append(sections, initializerSection())
+		if a, err := e.Store.LatestArtifact(ctx, cardID, "project_md"); err == nil {
+			sections = append(sections, section{Title: "Draft project.md", Body: string(a.Blob), Data: true})
+		}
+	}
+	sections = append(sections, e.lockedTestsSection(ctx, cardID))
+	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleImplementer, Dir: se.wt,
+		Prompt: "Implement the card following the plan. Commit your work on the current branch.", Sections: sections})
+	if err != nil {
+		return err
+	}
+	var out implementOut
+	res.decode(&out)
+	if out.NotesForFixer != "" {
+		e.Store.AddCardNote(ctx, cardID, res.RunID, out.NotesForFixer)
+	}
+	if len(res.Questions) > 0 {
+		return e.askHuman(ctx, cardID, gen, RoleImplementer, board.Building, res.Questions)
+	}
+	gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: %s", se.card.Key, se.card.Title))
+	e.WS.RunHook(ctx, se.wt, "after_run", se.cfg.Hooks.AfterRun, time.Minute)
+	se.cfg = e.projectConfig(se.proj, se.wt) // the initializer may have just written factory.yaml
+	if err := e.guardChecks(ctx, se); err != nil {
+		return e.guardStop(ctx, cardID, gen, board.Building, err)
+	}
+	e.updateCard(ctx, cardID, gen, func(c *store.Card) { c.Hint = "" })
+	if err := e.ciAndFix(ctx, se, gen, true, board.Building); err != nil {
+		return err
+	}
+	return e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
+		return e.advance(ctx, p, c, board.Review, "ci", "CI green")
+	})
+}
+
+// ciAndFix runs CI, then the Fixer loop (max tries, early stop on a repeated
+// signature). A nil error means CI is green; on exhaustion the card goes to
+// Needs you and errHandled is returned.
+func (e *Engine) ciAndFix(ctx context.Context, se *stageEnv, gen int64, fast bool, col string) error {
+	if err := e.startServices(ctx, se); err != nil {
+		return e.guardStop(ctx, se.card.ID, gen, col, err)
+	}
+	runCI := func(label string) (ci.Result, error) {
+		files, _ := e.changedFiles(ctx, se)
+		res := ci.Run(ctx, e.Runner, se.wt, se.cfg.Commands, ci.Options{Fast: fast, ChangedFiles: files})
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		e.artifact(ctx, se.card.ID, 0, "ci_log", label, []byte(res.Log()), "")
+		for _, f := range res.Flaky {
+			e.Store.RecordFlaky(ctx, se.proj.ID, se.card.ID, "test", f)
+		}
+		return res, nil
+	}
+	res, err := runCI("CI")
+	if err != nil || res.OK {
+		return err
+	}
+	maxTries := se.cfg.Roles.Fixer.MaxTries
+	prevSig, _ := res.Signature()
+	var tries []string
+	for try := 1; try <= maxTries; try++ {
+		sig, sample := res.Signature()
+		e.Store.RecordSignature(ctx, se.proj.ID, se.card.ID, 0, sig, sample)
+		notes, _ := e.Store.ListCardNotes(ctx, se.card.ID)
+		diff, _ := e.diffText(ctx, se)
+		sections := []section{
+			{Title: "CI failure (trimmed)", Body: "```text\n" + res.TrimmedLog(8000) + "\n```"},
+			e.planSection(ctx, se.card.ID),
+			{Title: "Diff vs base (trimmed)", Body: "```diff\n" + ci.Tail(diff, 20000) + "\n```"},
+			{Title: "Implementer's notes for you", Body: strings.Join(notes, "\n\n"), Data: true},
+			e.lockedTestsSection(ctx, se.card.ID),
+		}
+		if len(tries) > 0 {
+			sections = append(sections, section{Title: "Earlier fix attempts", Body: strings.Join(tries, "\n")})
+		}
+		ar, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleFixer, Dir: se.wt, Attempt: try,
+			Prompt: fmt.Sprintf("CI is failing (try %d of %d). Find the root cause, fix it, and make one commit.", try, maxTries), Sections: sections})
+		if err != nil {
+			return err
+		}
+		var fo fixOut
+		ar.decode(&fo)
+		if len(ar.Questions) > 0 {
+			return e.askHuman(ctx, se.card.ID, gen, RoleFixer, col, ar.Questions)
+		}
+		tries = append(tries, fmt.Sprintf("- Try %d: %s (root cause: %s)", try, fo.Summary, fo.RootCause))
+		gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: fix CI (try %d)", se.card.Key, try))
+		if err := e.guardChecks(ctx, se); err != nil {
+			return e.guardStop(ctx, se.card.ID, gen, col, err)
+		}
+		res, err = runCI(fmt.Sprintf("CI after fix %d", try))
+		if err != nil || res.OK {
+			return err
+		}
+		sig, _ = res.Signature()
+		if sig == prevSig {
+			tries = append(tries, "- Stopped early: the same failure signature repeated.")
+			break
+		}
+		prevSig = sig
+	}
+	return e.stop(ctx, se.card.ID, gen, "fixer_exhausted", col, "CI still failing after the Fixer's tries",
+		map[string]any{"tries": tries, "failing_step": res.FailedStep, "log": res.TrimmedLog(4000)})
+}
+
+func (e *Engine) diffText(ctx context.Context, se *stageEnv) (string, error) {
+	return gitx.Diff(ctx, e.Runner, se.wt, se.baseOrEmpty(), "HEAD")
+}
+
+// baseOrEmpty is the base ref, or "" for a greenfield repo with no commits.
+func (se *stageEnv) baseOrEmpty() string {
+	if !se.hasCommits {
+		return ""
+	}
+	return se.base()
+}
+
+// ---------------------------------------------------------------- Review
+
+func findingKey(f Finding) string {
+	t := strings.ToLower(f.Title)
+	t = ci.Normalize("error " + t)
+	return sha([]byte(f.Severity + "|" + t))[:16]
+}
+
+func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
+	se, err := e.load(ctx, cardID)
+	if err != nil {
+		return err
+	}
+	if err := e.ensureWorktree(ctx, se, gen); err != nil {
+		return err
+	}
+	// The rule check runs again on the real diff; it can only raise the tier.
+	stats, _ := gitx.DiffStats(ctx, e.Runner, se.wt, se.baseOrEmpty(), "HEAD")
+	ruleTier, reasons := risk.Evaluate(se.cfg, risk.DiffInput{Files: stats, BaseTopLevel: e.baseTopLevel(ctx, se), BaseHasCommits: se.hasCommits})
+	e.updateCard(ctx, cardID, gen, func(c *store.Card) {
+		nt := board.MaxTier(c.RiskTier, ruleTier)
+		if nt != c.RiskTier {
+			c.RiskReasons = mergeReasons(c.RiskReasons, reasons)
+			e.note(ctx, c.ID, "system", "note", fmt.Sprintf("Risk tier raised from %s to %s by the diff rules.", c.RiskTier, nt))
+		}
+		c.RuleTier = board.MaxTier(c.RuleTier, ruleTier)
+		c.RiskTier = nt
+		se.card.RiskTier = nt
+	})
+	diff, _ := e.diffText(ctx, se)
+	ciSummary := ""
+	if a, err := e.Store.LatestArtifact(ctx, cardID, "ci_log"); err == nil {
+		ciSummary = a.Name + ": passed.\n" + ci.Tail(string(a.Blob), 1500)
+	}
+	var allow []string
+	for _, c := range []string{se.cfg.Commands.Test, se.cfg.Commands.Lint, se.cfg.Commands.Typecheck} {
+		if strings.TrimSpace(c) != "" {
+			allow = append(allow, c)
+		}
+	}
+	// Reviewer independence: card, AC, plan, diff and CI summary only.
+	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleReviewer, Dir: se.wt, BashAllow: allow,
+		Prompt: "Review this change against the card and its acceptance criteria. Be skeptical; you did not write it.",
+		Sections: []section{e.planSection(ctx, cardID), {Title: "Diff vs base", Body: "```diff\n" + ci.Tail(diff, 60000) + "\n```", Data: true},
+			{Title: "CI summary", Body: "```text\n" + ciSummary + "\n```"}, e.memorySection(se.wt, cardText(se.card))}})
+	if err != nil {
+		return err
+	}
+	var rv reviewOut
+	if err := res.decode(&rv); err != nil {
+		return err
+	}
+	e.artifact(ctx, cardID, res.RunID, "review", "review.json", res.Result.Structured, "")
+	for _, f := range rv.Findings {
+		if f.Severity == "blocker" || f.Severity == "major" {
+			e.Store.RecordFinding(ctx, se.proj.ID, cardID, res.RunID, findingKey(f), f.Title+": "+f.Detail)
+		}
+	}
+	if rv.Passed() {
+		return e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
+			c.ReviewRound = 0
+			return e.advance(ctx, p, c, board.Verifying, RoleReviewer, "review passed")
+		})
+	}
+	return e.sendBack(ctx, cardID, gen, se.cfg, board.Review, "Reviewer: "+rv.Summary)
+}
+
+// sendBack returns a card to Building from Review or Verifying, counting
+// rounds per source (review_round, stage_attempt) so a passing review cannot
+// reset Verifying's count. Past the limit the card goes to Needs you.
+func (e *Engine) sendBack(ctx context.Context, cardID, gen int64, cfg config.Project, from, why string) error {
+	err := e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
+		counter, label, kind := &c.ReviewRound, "review round", "review_exhausted"
+		if from == board.Verifying {
+			counter, label, kind = &c.StageAttempt, "verify round", "escalation"
+		}
+		if *counter >= cfg.Roles.Reviewer.MaxRounds {
+			if err := e.escalate(ctx, c, kind, board.Building, fmt.Sprintf("%ss used up (%d): %s", label, *counter, why), map[string]string{"why": why}); err != nil {
+				return err
+			}
+			return errHandled
+		}
+		*counter++
+		c.Hint = why
+		return e.move(ctx, c, board.Building, "system", fmt.Sprintf("%s %d: %s", label, *counter, ci.Tail(why, 300)))
+	})
+	if errors.Is(err, ErrStale) {
+		return errHandled
+	}
+	return err
+}
+
+// ---------------------------------------------------------------- Verifying
+
+// rebase puts the branch on the latest default branch (the caller has just
+// synced). On conflict the Implementer gets one try; otherwise Needs you.
+func (e *Engine) rebase(ctx context.Context, se *stageEnv, gen int64) error {
+	if !se.hasCommits {
+		return nil
+	}
+	base := se.base()
+	if _, err := e.Runner.Git(ctx, se.wt, "rebase", "-q", base); err == nil {
+		return nil
+	}
+	e.Runner.Git(ctx, se.wt, "rebase", "--abort")
+	_, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleImplementer, Dir: se.wt,
+		Prompt:   fmt.Sprintf("Rebase this branch onto %s with `git rebase %s`, resolve every conflict keeping both sides' intent, and finish the rebase. Do not push.", base, base),
+		Sections: []section{e.planSection(ctx, se.card.ID)}})
+	if err != nil {
+		return err
+	}
+	_, statErr := os.Stat(filepath.Join(e.WS.RepoPath(se.proj.Name), ".git", "worktrees", se.card.Key, "rebase-merge"))
+	if _, err := e.Runner.Git(ctx, se.wt, "merge-base", "--is-ancestor", base, "HEAD"); err == nil && statErr != nil {
+		return nil
+	}
+	e.Runner.Git(ctx, se.wt, "rebase", "--abort")
+	return e.stop(ctx, se.card.ID, gen, "escalation", board.Verifying, "rebase onto "+base+" has conflicts the Implementer could not resolve", nil)
+}
+
+func (e *Engine) reportsDir(se *stageEnv, label string) string {
+	return filepath.Join(e.WS.ProjectDir(se.proj.Name), "reports", se.card.Key, label)
+}
+
+func (e *Engine) stageVerifying(ctx context.Context, cardID, gen int64) error {
+	se, err := e.load(ctx, cardID)
+	if err != nil {
+		return err
+	}
+	if err := e.ensureWorktree(ctx, se, gen); err != nil {
+		return err
+	}
+	// 1. Rebase on the latest default branch (ensureWorktree just synced).
+	if err := e.rebase(ctx, se, gen); err != nil {
+		return err
+	}
+	se.cfg = e.projectConfig(se.proj, se.wt)
+	if err := e.guardChecks(ctx, se); err != nil {
+		return e.guardStop(ctx, cardID, gen, board.Verifying, err)
+	}
+	// 2. Full CI suite (the Fixer loop handles failures here too).
+	if err := e.ciAndFix(ctx, se, gen, false, board.Verifying); err != nil {
+		return err
+	}
+	// 3. Preview and 4. Playwright.
+	stamp := time.Now().Format("20060102-150405")
+	if se.cfg.Preview.Start != "" {
+		port, plog, err := e.Previews.Start(ctx, previewKey("card", cardID), se.wt, se.cfg.Preview.Start, se.cfg.Preview.ReadyURL, nil)
+		if err != nil {
+			e.artifact(ctx, cardID, 0, "ci_log", "preview", []byte(plog), "")
+			return e.sendBack(ctx, cardID, gen, se.cfg, board.Verifying, "preview did not start: "+err.Error())
+		}
+		e.updateCard(ctx, cardID, gen, func(c *store.Card) { c.PreviewPort = port })
+		base := fmt.Sprintf("http://localhost:%d", port)
+		rdir := e.reportsDir(se, stamp)
+		if passed, why := e.runE2E(ctx, se, base, rdir); !passed {
+			return e.sendBack(ctx, cardID, gen, se.cfg, board.Verifying, "E2E tests failed: "+why)
+		}
+		if e.SmokeScript != "" {
+			e.Runner.MkdirAll(ctx, rdir)
+			sm := preview.Smoke(ctx, e.Runner, e.SmokeScript, base, rdir, se.cfg.Preview.Smoke)
+			sb, _ := json.MarshalIndent(sm, "", "  ")
+			e.artifact(ctx, cardID, 0, "smoke", "smoke.json", sb, rdir)
+			if sm.Error != "" && len(sm.Pages) == 0 {
+				// The smoke harness itself broke: a factory problem, not the code's.
+				return e.guardStop(ctx, cardID, gen, board.Verifying, fmt.Errorf("smoke check could not run: %s", ci.Tail(sm.Error, 1500)))
+			}
+			if !sm.OK {
+				return e.sendBack(ctx, cardID, gen, se.cfg, board.Verifying, "smoke check failed: "+string(sb))
+			}
+		}
+	} else if se.cfg.Commands.E2E != "" {
+		rdir := e.reportsDir(se, stamp)
+		if passed, why := e.runE2E(ctx, se, "", rdir); !passed {
+			return e.sendBack(ctx, cardID, gen, se.cfg, board.Verifying, "E2E tests failed: "+why)
+		}
+	}
+	// 5. Release: changelog entry, written by fixed code.
+	if err := e.release(ctx, se); err != nil {
+		return err
+	}
+	// 6. Push or ask.
+	return e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
+		if c.RiskTier == board.TierLow {
+			return e.pushCard(ctx, c, p, "auto-push (low risk)")
+		}
+		return e.escalate(ctx, c, "push_approval", board.Done, c.RiskTier+"-risk change ready to push", map[string]any{"tier": c.RiskTier, "preview_port": c.PreviewPort})
+	})
+}
+
+func (e *Engine) runE2E(ctx context.Context, se *stageEnv, baseURL, rdir string) (bool, string) {
+	cmd := se.cfg.Commands.E2E
+	if cmd == "" {
+		return true, ""
+	}
+	// Holdout tests are copied in only for this run, then removed.
+	var copied []string
+	hdir := e.WS.HoldoutDir(se.proj.Name, se.card.Key)
+	filepath.WalkDir(hdir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(hdir, p)
+		b, err := sandbox.ReadFile(hdir, p)
+		if err == nil && e.Runner.WriteFile(ctx, filepath.Join(se.wt, rel), b) == nil {
+			copied = append(copied, rel)
+		}
+		return nil
+	})
+	defer func() {
+		for _, f := range copied {
+			e.Runner.Git(context.Background(), se.wt, "checkout", "-q", "--", f)
+			if _, err := e.Runner.Git(context.Background(), se.wt, "ls-files", "--error-unmatch", f); err != nil {
+				e.Runner.RemoveAll(context.Background(), filepath.Join(se.wt, f))
+			}
+		}
+	}()
+	e.Runner.MkdirAll(ctx, rdir)
+	if len(se.cfg.Preview.Browsers) > 0 {
+		// Extra browsers install into the shared, cached browsers volume.
+		args := "npx -y playwright install " + strings.Join(se.cfg.Preview.Browsers, " ")
+		if out, code, err := e.Runner.Shell(ctx, se.wt, nil, 15*time.Minute, args); err != nil || code != 0 {
+			return false, "installing browsers failed: " + ci.Tail(out, 2000)
+		}
+	}
+	env := []string{"CI=1", "PLAYWRIGHT_HTML_REPORT=" + filepath.Join(rdir, "html"), "PLAYWRIGHT_HTML_OPEN=never"}
+	if baseURL != "" {
+		env = append(env, "BASE_URL="+baseURL, "PLAYWRIGHT_BASE_URL="+baseURL)
+	}
+	out, code, err := e.Runner.Shell(ctx, se.wt, env, 20*time.Minute, cmd)
+	e.artifact(ctx, se.card.ID, 0, "playwright_report", "e2e", []byte(out), filepath.Join(rdir, "html"))
+	if err != nil || code != 0 {
+		return false, ci.Excerpt(out, 3000)
+	}
+	return true, ""
+}
+
+func (e *Engine) release(ctx context.Context, se *stageEnv) error {
+	diff, _ := e.diffText(ctx, se)
+	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleRelease, Dir: se.wt,
+		Prompt:   "Write one changelog entry (Keep a Changelog style) for this change.",
+		Sections: []section{{Title: "Diff vs base (trimmed)", Body: "```diff\n" + ci.Tail(diff, 15000) + "\n```", Data: true}}})
+	if err != nil {
+		return err
+	}
+	var ro releaseOut
+	if err := res.decode(&ro); err != nil {
+		return err
+	}
+	path := filepath.Join(se.wt, "CHANGELOG.md")
+	cur, _ := sandbox.ReadFile(se.wt, path)
+	updated := AddChangelogEntry(RemoveChangelogEntry(string(cur), se.card.Key), ro.Category, fmt.Sprintf("%s (%s)", strings.TrimSpace(strings.TrimPrefix(ro.Entry, "- ")), se.card.Key))
+	if err := e.Runner.WriteFile(ctx, path, []byte(updated)); err != nil {
+		return err
+	}
+	gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: changelog", se.card.Key))
+	e.artifact(ctx, se.card.ID, res.RunID, "changelog", "changelog entry", []byte("### "+ro.Category+"\n- "+ro.Entry), "")
+	return nil
+}
+
+// RemoveChangelogEntry drops earlier entries for a card (a retried Verifying
+// writes the entry again), and any category heading left empty.
+func RemoveChangelogEntry(doc, key string) string {
+	if doc == "" {
+		return doc
+	}
+	suffix := "(" + key + ")"
+	var out []string
+	for _, l := range strings.Split(doc, "\n") {
+		if strings.HasPrefix(l, "- ") && strings.HasSuffix(strings.TrimSpace(l), suffix) {
+			continue
+		}
+		out = append(out, l)
+	}
+	// Drop "### X" headings with no items before the next heading.
+	var clean []string
+	for i, l := range out {
+		if strings.HasPrefix(l, "### ") {
+			j := i + 1
+			for j < len(out) && strings.TrimSpace(out[j]) == "" {
+				j++
+			}
+			if j >= len(out) || strings.HasPrefix(out[j], "#") {
+				continue
+			}
+		}
+		clean = append(clean, l)
+	}
+	return strings.Join(clean, "\n")
+}
+
+// AddChangelogEntry inserts "- entry" under ## [Unreleased] / ### category,
+// creating the file structure when missing.
+func AddChangelogEntry(doc, category, entry string) string {
+	if strings.TrimSpace(doc) == "" {
+		doc = "# Changelog\n\nAll notable changes to this project are documented in this file.\nThe format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).\n\n## [Unreleased]\n"
+	}
+	lines := strings.Split(doc, "\n")
+	ui := -1
+	for i, l := range lines {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(l)), "## [unreleased]") {
+			ui = i
+			break
+		}
+	}
+	if ui < 0 {
+		// Insert Unreleased before the first release heading, or at the end.
+		at := len(lines)
+		for i, l := range lines {
+			if strings.HasPrefix(l, "## ") {
+				at = i
+				break
+			}
+		}
+		lines = slices.Insert(lines, at, "## [Unreleased]", "")
+		ui = at
+	}
+	end := len(lines)
+	for i := ui + 1; i < len(lines); i++ {
+		if strings.HasPrefix(lines[i], "## ") {
+			end = i
+			break
+		}
+	}
+	cat := -1
+	for i := ui + 1; i < end; i++ {
+		if strings.TrimSpace(lines[i]) == "### "+category {
+			cat = i
+			break
+		}
+	}
+	item := "- " + entry
+	if cat >= 0 {
+		lines = slices.Insert(lines, cat+1, item)
+	} else {
+		lines = slices.Insert(lines, ui+1, "", "### "+category, item)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// pushCard pushes the card branch through gitd and moves the card to Done.
+// Caller holds the card lock.
+func (e *Engine) pushCard(ctx context.Context, c *store.Card, p *store.Project, reason string) error {
+	wp := e.wsProject(p)
+	sha, err := e.Pusher.Push(ctx, p.Name, wp.Upstream, e.WS.RepoPath(p.Name), workspace.Branch(c.Key))
+	if err != nil {
+		return errors.Join(err, e.escalate(ctx, c, "escalation", board.Verifying, "push failed: "+err.Error(), nil))
+	}
+	c.PushedSHA = sha
+	e.Previews.Stop(previewKey("card", c.ID))
+	c.PreviewPort = 0
+	e.note(ctx, c.ID, "system", "note", fmt.Sprintf("Pushed %s (%s) to %s. Open and merge the pull request yourself.", workspace.Branch(c.Key), sha[:min(12, len(sha))], wp.Upstream))
+	return e.move(ctx, c, board.Done, "git", reason)
+}
+
+// startServices runs factory.yaml's `services` command (for example the
+// project's own docker compose file). It needs the Docker socket, which is
+// off by default because it gives agents control of the host's Docker.
+func (e *Engine) startServices(ctx context.Context, se *stageEnv) error {
+	if strings.TrimSpace(se.cfg.Services) == "" {
+		return nil
+	}
+	if _, err := os.Stat("/var/run/docker.sock"); err != nil && !e.Settings.DockerSocket {
+		return errors.New("factory.yaml sets `services`, but the Docker socket is not mounted (it is off by default; see compose.yaml)")
+	}
+	out, code, err := e.Runner.Shell(ctx, se.wt, nil, 10*time.Minute, se.cfg.Services)
+	if err != nil || code != 0 {
+		e.artifact(ctx, se.card.ID, 0, "ci_log", "services", []byte(out), "")
+		return fmt.Errorf("services command failed (exit %d): %s", code, ci.Tail(out, 1500))
+	}
+	return nil
+}
+
+// contractTests is the contract_tests artifact: hashes of the Test Author's
+// files, locked against edits by the Implementer and Fixer.
+type contractTests struct {
+	Mode     string            `json:"mode"` // visible | holdout
+	Files    map[string]string `json:"files"`
+	Unlocked bool              `json:"unlocked,omitempty"`
+}
+
+// lockedTests returns the locked test files and hashes (none in holdout mode).
+func (e *Engine) lockedTests(ctx context.Context, cardID int64) map[string]string {
+	a, err := e.Store.LatestArtifact(ctx, cardID, "contract_tests")
+	if err != nil {
+		return nil
+	}
+	var ct contractTests
+	if json.Unmarshal(a.Blob, &ct) != nil || ct.Mode == "holdout" {
+		return nil
+	}
+	return ct.Files
+}
+
+// lockedTestsSection lists contract tests agents must not change.
+func (e *Engine) lockedTestsSection(ctx context.Context, cardID int64) section {
+	files := e.lockedTests(ctx, cardID)
+	if len(files) == 0 {
+		return section{}
+	}
+	var b strings.Builder
+	for _, f := range slices.Sorted(maps.Keys(files)) {
+		b.WriteString("- " + f + "\n")
+	}
+	return section{Title: "Locked contract tests (do not edit; changing one fails the run)", Body: b.String()}
+}
+
+func previewKey(purpose string, cardID int64) string { return fmt.Sprintf("%s:%d", purpose, cardID) }

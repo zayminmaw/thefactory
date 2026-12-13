@@ -1,0 +1,319 @@
+// Package engine is the factory's deterministic core: it moves cards,
+// schedules stages, runs blueprints (fixed steps around one agent step) and
+// resolves gates. Agents fill only the judgment steps.
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"thefactory/internal/backend"
+	"thefactory/internal/board"
+	"thefactory/internal/bus"
+	"thefactory/internal/config"
+	"thefactory/internal/gitd"
+	"thefactory/internal/preview"
+	"thefactory/internal/sandbox"
+	"thefactory/internal/store"
+	"thefactory/internal/workspace"
+)
+
+type Engine struct {
+	Store        *store.Store
+	Bus          *bus.Bus
+	Settings     config.Settings
+	SettingsPath string
+	Backends     map[string]backend.Backend
+	WS           *workspace.Manager
+	Runner       *sandbox.Runner
+	Pusher       gitd.Pusher
+	Previews     *preview.Manager
+	SmokeScript  string // path of smoke.cjs
+	Log          *slog.Logger
+
+	mu         sync.Mutex
+	settingsMu sync.Mutex // project settings read-modify-write
+	cardMu     keyedMutex
+	projMu     keyedMutex                   // serializes git operations on a project's clone
+	gen        map[int64]int64              // bumped when a human interrupts a card
+	cancels    map[int64]context.CancelFunc // running stage per card
+	running    map[jobKey]stageSlot         // slots held by card stages and other agent jobs
+	bstate     map[string]*backendState
+	wake       chan struct{}
+	ideaBusy   map[int64]bool
+}
+
+// jobKey names a job that holds backend slots: "card:12", "onboard:3", "idea:5".
+type jobKey string
+
+func cardJob(id int64) jobKey               { return jobKey(fmt.Sprintf("card:%d", id)) }
+func otherJob(kind string, id int64) jobKey { return jobKey(fmt.Sprintf("%s:%d", kind, id)) }
+
+// keyedMutex hands out one mutex per id.
+type keyedMutex struct {
+	mu sync.Mutex
+	m  map[int64]*sync.Mutex
+}
+
+func (k *keyedMutex) lock(id int64) func() {
+	k.mu.Lock()
+	if k.m == nil {
+		k.m = map[int64]*sync.Mutex{}
+	}
+	m, ok := k.m[id]
+	if !ok {
+		m = &sync.Mutex{}
+		k.m[id] = m
+	}
+	k.mu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+type backendState struct {
+	status         backend.Status
+	rateLimitUntil time.Time
+	checkedAt      time.Time
+}
+
+type stageSlot struct {
+	backends []string
+	build    bool
+}
+
+func New(st *store.Store, b *bus.Bus, s config.Settings, backends map[string]backend.Backend, ws *workspace.Manager, rn *sandbox.Runner, p gitd.Pusher, pv *preview.Manager) *Engine {
+	e := &Engine{Store: st, Bus: b, Settings: s, Backends: backends, WS: ws, Runner: rn, Pusher: p, Previews: pv,
+		Log: slog.Default(), gen: map[int64]int64{}, cancels: map[int64]context.CancelFunc{},
+		running: map[jobKey]stageSlot{}, bstate: map[string]*backendState{}, wake: make(chan struct{}, 1), ideaBusy: map[int64]bool{}}
+	for name := range backends {
+		e.bstate[name] = &backendState{}
+	}
+	return e
+}
+
+// Wake nudges the scheduler.
+func (e *Engine) Wake() {
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) lockCard(id int64) func() { return e.cardMu.lock(id) }
+
+func (e *Engine) lockProject(id int64) func() { return e.projMu.lock(id) }
+
+func (e *Engine) generation(id int64) int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.gen[id]
+}
+
+// interrupt bumps a card's generation and cancels its running stage, so the
+// stage's outcome is discarded.
+func (e *Engine) interrupt(id int64) {
+	e.mu.Lock()
+	e.gen[id]++
+	cancel := e.cancels[id]
+	e.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// ---- publishing
+
+func (e *Engine) publishCard(c *store.Card) {
+	e.Bus.Publish(bus.Event{Type: "card.updated", ProjectID: c.ProjectID, Data: c})
+}
+
+func (e *Engine) publishGate(g *store.Gate) {
+	e.Bus.Publish(bus.Event{Type: "gate.updated", ProjectID: g.ProjectID, Data: g})
+}
+
+// ---- project helpers
+
+func (e *Engine) wsProject(p *store.Project) workspace.Project {
+	up := p.RepoURL
+	if up == "" {
+		up = p.SourcePath
+	}
+	return workspace.Project{Name: p.Name, Upstream: up, DefaultBranch: p.DefaultBranch}
+}
+
+// projectConfig loads factory.yaml from dir (a worktree or the clone). When
+// the repo has none yet, the draft saved during setup is used.
+func (e *Engine) projectConfig(p *store.Project, dir string) config.Project {
+	if dir != "" {
+		if cfg, ok, err := config.LoadProject(dir); err == nil && ok {
+			return cfg
+		} else if err != nil {
+			e.Log.Warn("factory.yaml invalid; using draft", "project", p.Name, "err", err)
+		}
+	}
+	if b, err := os.ReadFile(e.draftConfigPath(p)); err == nil {
+		if cfg, err := config.ParseProject(b); err == nil {
+			return cfg
+		}
+	}
+	return config.DefaultProject()
+}
+
+func (e *Engine) draftDir(p *store.Project) string {
+	return filepath.Join(e.Settings.DataDir, "drafts", p.Name)
+}
+
+func (e *Engine) draftConfigPath(p *store.Project) string {
+	return filepath.Join(e.draftDir(p), "factory.yaml")
+}
+
+// ---- moves (all card moves go through here and are recorded)
+
+// move sets a card's column and records the event. Caller holds the card lock.
+func (e *Engine) move(ctx context.Context, c *store.Card, to, actor, reason string) error {
+	from := c.Column
+	c.Column = to
+	c.HeldFor = ""
+	if to != board.NeedsYou {
+		c.ReturnColumn = ""
+	}
+	if to == board.Done {
+		now := store.Now()
+		c.DoneAt = &now
+	}
+	if err := e.Store.UpdateCard(ctx, c); err != nil {
+		return err
+	}
+	if from != to {
+		e.Store.AddCardEvent(ctx, &store.CardEvent{CardID: c.ID, From: from, To: to, Actor: actor, Reason: reason})
+	}
+	e.publishCard(c)
+	e.Wake()
+	return nil
+}
+
+// advance moves a card to the next column, or holds it if that column is in
+// manual mode (a human drag then releases it). A card held from Needs you
+// waits in the column before the manual one.
+func (e *Engine) advance(ctx context.Context, p *store.Project, c *store.Card, to, actor, reason string) error {
+	if board.Mode(p.Settings.ColumnModes, to) != "manual" {
+		return e.move(ctx, c, to, actor, reason)
+	}
+	if prev := board.Prev(to); c.Column != prev {
+		if err := e.move(ctx, c, prev, actor, reason); err != nil {
+			return err
+		}
+	}
+	c.HeldFor = to
+	if err := e.Store.UpdateCard(ctx, c); err != nil {
+		return err
+	}
+	e.Store.AddCardEvent(ctx, &store.CardEvent{CardID: c.ID, From: c.Column, To: c.Column, Actor: actor, Reason: "held: " + to + " is manual"})
+	e.publishCard(c)
+	return nil
+}
+
+// escalate opens a gate and moves the card into Needs you. Caller holds the
+// card lock.
+func (e *Engine) escalate(ctx context.Context, c *store.Card, kind, returnCol, summary string, payload any) error {
+	pl := []byte(`{}`)
+	if payload != nil {
+		pl, _ = json.Marshal(payload)
+	}
+	id := c.ID
+	g := &store.Gate{ProjectID: c.ProjectID, CardID: &id, Kind: kind, ReturnColumn: returnCol, Summary: summary, Payload: pl}
+	if err := e.Store.CreateGate(ctx, g); err != nil {
+		return err
+	}
+	c.ReturnColumn = returnCol // move keeps it when the target is Needs you
+	if err := e.move(ctx, c, board.NeedsYou, "system", kind+": "+summary); err != nil {
+		return err
+	}
+	e.publishGate(g)
+	return nil
+}
+
+// errHandled means a stage already placed the card (usually in Needs you);
+// the scheduler treats it as a clean end.
+var errHandled = errors.New("handled")
+
+// stop ends a stage by escalating the card, unless a human interrupted it.
+// It always returns errHandled (or the escalation's own error).
+func (e *Engine) stop(ctx context.Context, cardID, gen int64, kind, returnCol, summary string, payload any) error {
+	err := e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
+		return e.escalate(ctx, c, kind, returnCol, summary, payload)
+	})
+	if err != nil && !errors.Is(err, ErrStale) {
+		return err
+	}
+	return errHandled
+}
+
+// updateCard applies fn to the card under its lock and saves it, unless a
+// human interrupted the stage.
+func (e *Engine) updateCard(ctx context.Context, cardID, gen int64, fn func(c *store.Card)) error {
+	return e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
+		fn(c)
+		return e.Store.UpdateCard(ctx, c)
+	})
+}
+
+// note posts a system note on the card thread.
+func (e *Engine) note(ctx context.Context, cardID int64, author, kind, body string) {
+	m := &store.ThreadMessage{CardID: cardID, Author: author, Kind: kind, Body: body}
+	if err := e.Store.AddThreadMessage(ctx, m); err == nil {
+		e.Bus.Publish(bus.Event{Type: "thread.message", ProjectID: e.cardProject(ctx, cardID), Data: m})
+	}
+}
+
+// artifact stores a text artifact for a card.
+func (e *Engine) artifact(ctx context.Context, cardID, runID int64, kind, name string, blob []byte, path string) *store.Artifact {
+	cid := cardID
+	a := &store.Artifact{CardID: &cid, Kind: kind, Name: name, Blob: blob, Path: path, SHA256: sha(blob)}
+	if runID != 0 {
+		r := runID
+		a.RunID = &r
+	}
+	if err := e.Store.AddArtifact(ctx, a); err != nil {
+		e.Log.Error("artifact", "err", err)
+	}
+	e.Bus.Publish(bus.Event{Type: "artifact.created", ProjectID: e.cardProject(ctx, cardID), Data: a})
+	return a
+}
+
+var ErrStale = errors.New("card changed while the stage ran")
+
+func (e *Engine) apply(ctx context.Context, cardID, gen int64, fn func(c *store.Card, p *store.Project) error) error {
+	unlock := e.lockCard(cardID)
+	defer unlock()
+	if e.generation(cardID) != gen {
+		return ErrStale
+	}
+	c, p, err := e.cardAndProject(ctx, cardID)
+	if err != nil {
+		return err
+	}
+	return fn(c, p)
+}
+
+// cardAndProject loads a card and its project.
+func (e *Engine) cardAndProject(ctx context.Context, cardID int64) (*store.Card, *store.Project, error) {
+	c, err := e.Store.GetCard(ctx, cardID)
+	if err != nil {
+		return nil, nil, err
+	}
+	p, err := e.Store.GetProject(ctx, c.ProjectID)
+	return c, p, err
+}
+
+func (e *Engine) cardProject(ctx context.Context, cardID int64) int64 {
+	pid, _ := e.Store.CardProjectID(ctx, cardID)
+	return pid
+}

@@ -1,0 +1,7 @@
+.git
+sources
+keys
+**/node_modules
+web/dist
+.claude
+*.db

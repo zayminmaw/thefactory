@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { classifyMove, isBlocked, positionAt, raisableTiers } from "./moves";
+
+const card = (column: string, extra: Record<string, unknown> = {}) =>
+  ({ column, held_for: "", is_draft: false, ...extra }) as Parameters<typeof classifyMove>[0];
+
+describe("classifyMove", () => {
+  it("mirrors the server's legal human moves", () => {
+    expect(classifyMove(card("todo"), "ready").kind).toBe("request_ready");
+    expect(classifyMove(card("building"), "todo").kind).toBe("reset");
+    expect(classifyMove(card("review"), "review").kind).toBe("reorder");
+    expect(classifyMove(card("planning", { held_for: "building" }), "building").kind).toBe("release");
+  });
+
+  it("rejects illegal moves with the server's reasons", () => {
+    expect(classifyMove(card("done"), "todo")).toEqual({ kind: "invalid", reason: "cards in Done cannot move" });
+    expect(classifyMove(card("todo", { is_draft: true }), "ready").kind).toBe("invalid");
+    expect(classifyMove(card("todo", { is_draft: true }), "todo").kind).toBe("reorder");
+    expect(classifyMove(card("building"), "needs_you").reason).toMatch(/only the factory/);
+    expect(classifyMove(card("needs_you"), "building").reason).toMatch(/open gate/);
+    expect(classifyMove(card("planning"), "building").kind).toBe("invalid");
+    expect(classifyMove(card("ready"), "planning").kind).toBe("invalid");
+  });
+});
+
+describe("positionAt", () => {
+  const list = [{ position: 10 }, { position: 20 }];
+  it("places between, before and after neighbours", () => {
+    expect(positionAt([], 0)).toBe(1000);
+    expect(positionAt(list, 0)).toBe(-990);
+    expect(positionAt(list, 1)).toBe(15);
+    expect(positionAt(list, 2)).toBe(1020);
+    expect(positionAt(list, 99)).toBe(1020);
+  });
+});
+
+describe("isBlocked", () => {
+  it("is blocked only by known cards that are not done", () => {
+    const byId = new Map([
+      [1, { column: "done" as const }],
+      [2, { column: "building" as const }],
+    ]);
+    expect(isBlocked({ blocked_by: [1] }, byId)).toBe(false);
+    expect(isBlocked({ blocked_by: [1, 2] }, byId)).toBe(true);
+    expect(isBlocked({ blocked_by: [99] }, byId)).toBe(false);
+  });
+});
+
+describe("raisableTiers", () => {
+  it("never offers a lower tier", () => {
+    expect(raisableTiers("")).toEqual(["low", "medium", "high"]);
+    expect(raisableTiers("medium")).toEqual(["medium", "high"]);
+  });
+});

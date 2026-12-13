@@ -1,0 +1,229 @@
+// Package workspace manages each project's clone and the per-card worktrees
+// (SPEC.md › Worktrees, skills and CLI adapters). All git and file changes
+// inside a project run as the agent user through sandbox.Runner.
+package workspace
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"thefactory/internal/gitd"
+	"thefactory/internal/gitx"
+	"thefactory/internal/sandbox"
+)
+
+// ExcludeLines are written once per project to the clone's .git/info/exclude,
+// which every worktree shares. The user's .gitignore is never changed.
+var ExcludeLines = []string{
+	".claude/skills/factory-*",
+	".agents/skills/factory-*",
+	".factory/run/",
+	".factory/holdout/",
+}
+
+type Manager struct {
+	DataDir   string // /data
+	SkillsDir string // /opt/factory/factory-skills
+	Run       *sandbox.Runner
+	Git       gitd.Pusher
+}
+
+// Project is the subset of a project the manager needs.
+type Project struct {
+	Name          string
+	Upstream      string // repo URL or mounted source path
+	DefaultBranch string
+}
+
+func (m *Manager) ProjectDir(name string) string { return filepath.Join(m.DataDir, "projects", name) }
+func (m *Manager) RepoPath(name string) string   { return filepath.Join(m.ProjectDir(name), "repo") }
+func (m *Manager) WorktreePath(name, key string) string {
+	return filepath.Join(m.ProjectDir(name), "worktrees", key)
+}
+func (m *Manager) HoldoutDir(name, key string) string {
+	return filepath.Join(m.ProjectDir(name), "holdout", key)
+}
+
+// Branch is the card's branch name.
+func Branch(key string) string { return "factory/" + key }
+
+// RunDir is where a run's handoff files live inside a worktree.
+func RunDir(worktree string, runID int64) string {
+	return filepath.Join(worktree, ".factory", "run", fmt.Sprint(runID))
+}
+
+// Sync refreshes the gitd mirror from upstream and fetches it into the clone,
+// cloning first if needed.
+func (m *Manager) Sync(ctx context.Context, p Project) error {
+	if err := m.Git.Sync(ctx, p.Name, p.Upstream); err != nil {
+		return fmt.Errorf("sync mirror: %w", err)
+	}
+	repo := m.RepoPath(p.Name)
+	if _, err := os.Stat(filepath.Join(repo, ".git")); os.IsNotExist(err) {
+		if err := m.Run.MkdirAll(ctx, filepath.Dir(repo)); err != nil {
+			return err
+		}
+		if _, err := m.Run.Git(ctx, filepath.Dir(repo), "clone", "-q", m.Git.MirrorPath(p.Name), repo); err != nil {
+			return err
+		}
+		if err := m.writeExclude(ctx, repo); err != nil {
+			return err
+		}
+		return nil
+	}
+	_, err := m.Run.Git(ctx, repo, "fetch", "-q", "--prune", "origin")
+	return err
+}
+
+func (m *Manager) writeExclude(ctx context.Context, repo string) error {
+	path := filepath.Join(repo, ".git", "info", "exclude")
+	cur, _ := os.ReadFile(path)
+	text := string(cur)
+	var add []string
+	for _, l := range ExcludeLines {
+		if !strings.Contains(text, l) {
+			add = append(add, l)
+		}
+	}
+	if len(add) == 0 {
+		return nil
+	}
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	text += "# thefactory\n" + strings.Join(add, "\n") + "\n"
+	return m.Run.WriteFile(ctx, path, []byte(text))
+}
+
+// HasCommits reports whether origin/<default> exists (false for an empty
+// greenfield repo).
+func (m *Manager) HasCommits(ctx context.Context, p Project) bool {
+	_, err := m.Run.Git(ctx, m.RepoPath(p.Name), "rev-parse", "--verify", "-q", "origin/"+p.DefaultBranch)
+	return err == nil
+}
+
+// BaseRef is the ref card branches start from and rebase onto.
+func BaseRef(p Project) string { return "origin/" + p.DefaultBranch }
+
+// CreateWorktree makes (or reuses) the card's worktree and links skills. It
+// returns the worktree path and whether it was newly created.
+func (m *Manager) CreateWorktree(ctx context.Context, p Project, key string) (string, bool, error) {
+	wt := m.WorktreePath(p.Name, key)
+	repo := m.RepoPath(p.Name)
+	if _, err := os.Stat(filepath.Join(wt, ".git")); err == nil {
+		return wt, false, m.LinkSkills(ctx, wt)
+	}
+	if err := m.writeExclude(ctx, repo); err != nil {
+		return "", false, err
+	}
+	m.Run.Git(ctx, repo, "worktree", "prune")
+	if err := m.Run.MkdirAll(ctx, filepath.Dir(wt)); err != nil {
+		return "", false, err
+	}
+	br := Branch(key)
+	var err error
+	if _, e := m.Run.Git(ctx, repo, "rev-parse", "--verify", "-q", "refs/heads/"+br); e == nil {
+		_, err = m.Run.Git(ctx, repo, "worktree", "add", "-q", wt, br)
+	} else if m.HasCommits(ctx, p) {
+		_, err = m.Run.Git(ctx, repo, "worktree", "add", "-q", "--no-track", "-b", br, wt, BaseRef(p))
+	} else {
+		// Greenfield: the repo has no commits yet.
+		_, err = m.Run.Git(ctx, repo, "worktree", "add", "-q", "--orphan", "-b", br, wt)
+	}
+	if err != nil {
+		return "", false, err
+	}
+	for _, kv := range [][2]string{{"user.name", gitx.UserName}, {"user.email", gitx.UserEmail}} {
+		m.Run.Git(ctx, repo, "config", kv[0], kv[1])
+	}
+	return wt, true, m.LinkSkills(ctx, wt)
+}
+
+// RemoveWorktree deletes a card's worktree; its branch is kept.
+func (m *Manager) RemoveWorktree(ctx context.Context, p Project, key string) error {
+	wt := m.WorktreePath(p.Name, key)
+	repo := m.RepoPath(p.Name)
+	if _, err := os.Stat(wt); os.IsNotExist(err) {
+		return nil
+	}
+	if _, err := m.Run.Git(ctx, repo, "worktree", "remove", "--force", wt); err != nil {
+		if err := m.Run.RemoveAll(ctx, wt); err != nil {
+			return err
+		}
+	}
+	_, err := m.Run.Git(ctx, repo, "worktree", "prune")
+	return err
+}
+
+// FactorySkills lists the skill folder names shipped in the image.
+func (m *Manager) FactorySkills() ([]string, error) {
+	ents, err := os.ReadDir(m.SkillsDir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range ents {
+		if e.IsDir() && strings.HasPrefix(e.Name(), "factory-") {
+			if _, err := os.Stat(filepath.Join(m.SkillsDir, e.Name(), "SKILL.md")); err == nil {
+				out = append(out, e.Name())
+			}
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// LinkSkills symlinks every factory skill into .claude/skills and
+// .agents/skills. A project override in .factory/skills/<name> wins.
+func (m *Manager) LinkSkills(ctx context.Context, wt string) error {
+	skills, err := m.FactorySkills()
+	if err != nil {
+		return err
+	}
+	for _, dir := range []string{".claude/skills", ".agents/skills"} {
+		if err := m.Run.MkdirAll(ctx, filepath.Join(wt, dir)); err != nil {
+			return err
+		}
+		for _, s := range skills {
+			target := filepath.Join(m.SkillsDir, s)
+			if fi, err := os.Stat(filepath.Join(wt, ".factory", "skills", s, "SKILL.md")); err == nil && fi.Mode().IsRegular() {
+				target = filepath.Join(wt, ".factory", "skills", s)
+			}
+			if err := m.Run.Symlink(ctx, target, filepath.Join(wt, dir, s)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// RunHook runs a lifecycle hook command in the worktree with a timeout.
+func (m *Manager) RunHook(ctx context.Context, wt, name, script string, timeout time.Duration) (string, error) {
+	if strings.TrimSpace(script) == "" {
+		return "", nil
+	}
+	out, code, err := m.Run.Shell(ctx, wt, nil, timeout, script)
+	if err != nil {
+		return out, fmt.Errorf("hook %s: %w", name, err)
+	}
+	if code != 0 {
+		return out, fmt.Errorf("hook %s exited %d", name, code)
+	}
+	return out, nil
+}
+
+// Merged reports whether the card branch has landed in origin/<default>.
+func (m *Manager) Merged(ctx context.Context, p Project, key string) bool {
+	repo := m.RepoPath(p.Name)
+	sha, err := m.Run.Git(ctx, repo, "rev-parse", "--verify", "-q", "refs/heads/"+Branch(key))
+	if err != nil {
+		return false
+	}
+	_, err = m.Run.Git(ctx, repo, "merge-base", "--is-ancestor", sha, BaseRef(p))
+	return err == nil
+}

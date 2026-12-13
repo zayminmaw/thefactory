@@ -1,0 +1,11 @@
+version: 1
+commands:
+  lint: npm run lint
+  test: npm test
+  e2e: npm run e2e
+preview:
+  start: node server.js --port {port}
+  ready_url: http://localhost:{port}/
+  smoke: [/]
+risk:
+  high_paths: []

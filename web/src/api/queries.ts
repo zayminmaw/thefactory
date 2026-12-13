@@ -1,0 +1,185 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, unwrap } from "./client";
+import type { Gate, GateDecision } from "./types";
+
+/** Query keys. live/stream.ts writes into these from SSE events. */
+export const qk = {
+  projects: ["projects"] as const,
+  project: (id: number) => ["project", id] as const,
+  cards: (projectId: number) => ["cards", projectId] as const,
+  card: (id: number) => ["card", id] as const,
+  thread: (cardId: number) => ["thread", cardId] as const,
+  cardEvents: (cardId: number) => ["cardEvents", cardId] as const,
+  runs: (cardId: number) => ["runs", cardId] as const,
+  runEvents: (runId: number) => ["runEvents", runId] as const,
+  artifacts: (cardId: number) => ["artifacts", cardId] as const,
+  artifact: (id: number) => ["artifact", id] as const,
+  diff: (cardId: number) => ["diff", cardId] as const,
+  gates: (projectId?: number) => ["gates", projectId ?? "all"] as const,
+  backends: ["backends"] as const,
+  settings: ["settings"] as const,
+  setup: (projectId: number) => ["setup", projectId] as const,
+  metrics: (projectId: number) => ["metrics", projectId] as const,
+  idea: (id: number) => ["idea", id] as const,
+};
+
+const id = (n: number) => ({ params: { path: { id: n } } });
+
+export function useProjects() {
+  return useQuery({ queryKey: qk.projects, queryFn: () => unwrap(api.GET("/api/projects")) });
+}
+
+export function useCards(projectId: number | undefined) {
+  return useQuery({
+    queryKey: qk.cards(projectId ?? 0),
+    queryFn: () => unwrap(api.GET("/api/projects/{id}/cards", id(projectId!))),
+    enabled: !!projectId,
+  });
+}
+
+export function useCard(cardId: number | undefined) {
+  return useQuery({
+    queryKey: qk.card(cardId ?? 0),
+    queryFn: () => unwrap(api.GET("/api/cards/{id}", id(cardId!))),
+    enabled: !!cardId,
+  });
+}
+
+export function useThread(cardId: number) {
+  return useQuery({
+    queryKey: qk.thread(cardId),
+    queryFn: () => unwrap(api.GET("/api/cards/{id}/thread", id(cardId))),
+  });
+}
+
+export function useRuns(cardId: number) {
+  return useQuery({
+    queryKey: qk.runs(cardId),
+    queryFn: () => unwrap(api.GET("/api/cards/{id}/runs", id(cardId))),
+  });
+}
+
+export function useArtifacts(cardId: number | null | undefined) {
+  return useQuery({
+    queryKey: qk.artifacts(cardId ?? 0),
+    queryFn: () => unwrap(api.GET("/api/cards/{id}/artifacts", id(cardId!))),
+    enabled: !!cardId,
+  });
+}
+
+export function useArtifact(artifactId: number | undefined) {
+  return useQuery({
+    queryKey: qk.artifact(artifactId ?? 0),
+    queryFn: () => unwrap(api.GET("/api/artifacts/{id}", id(artifactId!))),
+    enabled: !!artifactId,
+    staleTime: Infinity, // artifacts are immutable once written
+  });
+}
+
+export function useDiff(cardId: number | null | undefined) {
+  return useQuery({
+    queryKey: qk.diff(cardId ?? 0),
+    queryFn: () => unwrap(api.GET("/api/cards/{id}/diff", id(cardId!))),
+    enabled: !!cardId,
+  });
+}
+
+export function useGates(projectId: number | undefined) {
+  return useQuery({
+    queryKey: qk.gates(projectId),
+    queryFn: () =>
+      unwrap(api.GET("/api/gates", { params: { query: projectId ? { project_id: projectId } : {} } })),
+  });
+}
+
+export function useBackends() {
+  return useQuery({ queryKey: qk.backends, queryFn: () => unwrap(api.GET("/api/backends")) });
+}
+
+export function useSettings() {
+  return useQuery({ queryKey: qk.settings, queryFn: () => unwrap(api.GET("/api/settings")) });
+}
+
+export function useSetup(projectId: number | undefined) {
+  return useQuery({
+    queryKey: qk.setup(projectId ?? 0),
+    queryFn: () => unwrap(api.GET("/api/projects/{id}/setup", id(projectId!))),
+    enabled: !!projectId,
+  });
+}
+
+export function useMetrics(projectId: number | undefined) {
+  return useQuery({
+    queryKey: qk.metrics(projectId ?? 0),
+    queryFn: () => unwrap(api.GET("/api/projects/{id}/metrics", id(projectId!))),
+    enabled: !!projectId,
+  });
+}
+
+export function useIdea(sessionId: number | undefined) {
+  return useQuery({
+    queryKey: qk.idea(sessionId ?? 0),
+    queryFn: () => unwrap(api.GET("/api/ideas/{id}", id(sessionId!))),
+    enabled: !!sessionId,
+  });
+}
+
+/** Loads a run's full event history, page by page (GET /api/runs/{id}/events?after=). */
+export async function fetchAllRunEvents(runId: number, pageSize = 500) {
+  const all: Awaited<ReturnType<typeof fetchPage>> = [];
+  async function fetchPage(after: number) {
+    return unwrap(
+      api.GET("/api/runs/{id}/events", {
+        params: { path: { id: runId }, query: { after, limit: pageSize } },
+      }),
+    );
+  }
+  let after = 0;
+  for (let i = 0; i < 200; i++) {
+    const page = await fetchPage(after);
+    all.push(...page);
+    if (page.length < pageSize) break;
+    after = page[page.length - 1].seq;
+  }
+  return all;
+}
+
+export function useRunEvents(runId: number | undefined) {
+  return useQuery({
+    queryKey: qk.runEvents(runId ?? 0),
+    queryFn: () => fetchAllRunEvents(runId!),
+    enabled: !!runId,
+  });
+}
+
+export interface DecideGateVars extends GateDecision {
+  id: number;
+  approve: boolean;
+}
+
+/**
+ * POSTs approve or reject for a gate. On success a decided gate leaves the
+ * cached gate lists (the stream's gate.updated does the same), then the
+ * caller's onSuccess runs.
+ */
+export function useDecideGate<V extends DecideGateVars = DecideGateVars>(opts?: {
+  onSuccess?: (gate: Gate, vars: V) => void;
+  meta?: Record<string, unknown>;
+}) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id: gateId, approve, action = "", note = "" }: V) =>
+      unwrap(
+        api.POST(approve ? "/api/gates/{id}/approve" : "/api/gates/{id}/reject", {
+          params: { path: { id: gateId } },
+          body: { action, note },
+        }),
+      ),
+    onSuccess: (g, vars) => {
+      for (const key of [qk.gates(g.project_id), qk.gates(undefined)])
+        qc.setQueryData<Gate[]>(key, (l) => (g.status === "open" ? l : l?.filter((x) => x.id !== g.id)));
+      opts?.onSuccess?.(g, vars);
+    },
+    meta: opts?.meta,
+  });
+}
