@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -933,7 +934,10 @@ func (e *Engine) release(ctx context.Context, se *stageEnv) error {
 		return err
 	}
 	path := filepath.Join(se.wt, "CHANGELOG.md")
-	cur, _ := sandbox.ReadFile(se.wt, path)
+	cur, err := sandbox.ReadFile(se.wt, path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	updated := AddChangelogEntry(RemoveChangelogEntry(string(cur), se.card.Key), ro.Category, fmt.Sprintf("%s (%s)", strings.TrimSpace(strings.TrimPrefix(ro.Entry, "- ")), se.card.Key))
 	if err := e.Runner.WriteFile(ctx, path, []byte(updated)); err != nil {
 		return err

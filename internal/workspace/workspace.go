@@ -5,7 +5,9 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -83,7 +85,10 @@ func (m *Manager) Sync(ctx context.Context, p Project) error {
 
 func (m *Manager) writeExclude(ctx context.Context, repo string) error {
 	path := filepath.Join(repo, ".git", "info", "exclude")
-	cur, _ := os.ReadFile(path)
+	cur, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	text := string(cur)
 	var add []string
 	for _, l := range ExcludeLines {

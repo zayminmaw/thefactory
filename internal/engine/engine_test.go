@@ -350,3 +350,33 @@ func TestInvalidWorktreeConfigStopsCard(t *testing.T) {
 		t.Fatalf("gate does not carry the parse error: %+v", g)
 	}
 }
+
+// A CLAUDE.md that is a symlink to AGENTS.md must not be overwritten with a
+// stub at setup approval: the write would follow the link and replace the
+// real AGENTS.md.
+func TestSetupKeepsSymlinkedInstructions(t *testing.T) {
+	h := newHarness(t, nil)
+	os.WriteFile(filepath.Join(h.src, "AGENTS.md"), []byte("# Agents\n\nkeep me\n"), 0o644)
+	if err := os.Symlink("AGENTS.md", filepath.Join(h.src, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	git(t, h.src, "add", ".")
+	git(t, h.src, "commit", "-q", "-m", "instructions")
+	p := h.project()
+	cards, _ := h.e.Store.ListCards(h.ctx, p.ID)
+	if len(cards) != 1 || cards[0].Kind != "setup" {
+		t.Fatalf("want a setup card, got %+v", cards)
+	}
+	g := h.gate(cards[0].ID, "setup_approval")
+	if _, err := h.e.Decide(h.ctx, g.ID, true, GateDecision{}); err != nil {
+		t.Fatal(err)
+	}
+	br := "factory/" + cards[0].Key
+	agents := git(t, h.src, "show", br+":AGENTS.md")
+	if !strings.Contains(agents, "keep me") || !strings.Contains(agents, ".factory/memory") {
+		t.Fatalf("AGENTS.md on %s: %q", br, agents)
+	}
+	if mode := strings.Fields(git(t, h.src, "ls-tree", br, "CLAUDE.md")); len(mode) == 0 || mode[0] != "120000" {
+		t.Fatalf("CLAUDE.md is no longer a symlink: %v", mode)
+	}
+}

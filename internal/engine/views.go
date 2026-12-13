@@ -73,7 +73,11 @@ func (e *Engine) Setup(ctx context.Context, projectID int64) (*SetupView, error)
 	if err != nil {
 		return nil, err
 	}
-	v := &SetupView{Project: p, Files: e.Drafts(p), Onboarding: json.RawMessage("null"), HooksFound: p.Settings.HooksFound,
+	files, err := e.Drafts(p)
+	if err != nil {
+		return nil, err
+	}
+	v := &SetupView{Project: p, Files: files, Onboarding: json.RawMessage("null"), HooksFound: p.Settings.HooksFound,
 		BaselineGreen: p.Settings.BaselineGreen, BaselineLog: p.Settings.BaselineLog}
 	if v.HooksFound == nil {
 		v.HooksFound = []string{}

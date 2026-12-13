@@ -134,3 +134,32 @@ func TestHasCommitsReportsGitFailure(t *testing.T) {
 		t.Fatalf("broken clone: has=%v with no error", has)
 	}
 }
+
+// An exclude file that cannot be read must not be replaced with only the
+// factory's lines.
+func TestWriteExcludeKeepsUnreadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads files regardless of mode")
+	}
+	ctx := context.Background()
+	m, p, _ := setup(t, true)
+	if err := m.Sync(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(m.RepoPath(p.Name), ".git", "info", "exclude")
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.WriteFile(path, []byte("user-line\n"), 0o200); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o644) })
+	if err := os.Chmod(path, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.CreateWorktree(ctx, p, "FAC-1"); err == nil {
+		t.Fatal("CreateWorktree succeeded with an unreadable exclude file")
+	}
+	os.Chmod(path, 0o644)
+	if b, _ := os.ReadFile(path); string(b) != "user-line\n" {
+		t.Fatalf("exclude rewritten: %q", b)
+	}
+}

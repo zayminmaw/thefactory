@@ -3,7 +3,9 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -267,19 +269,31 @@ func (e *Engine) saveOnboardingDrafts(p *store.Project, ob OnboardOut) error {
 }
 
 // Drafts returns the setup drafts (paths relative to .factory/).
-func (e *Engine) Drafts(p *store.Project) map[string]string {
+func (e *Engine) Drafts(p *store.Project) (map[string]string, error) {
 	out := map[string]string{}
 	dir := e.draftDir(p)
-	filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			if path == dir && errors.Is(err, fs.ErrNotExist) {
+				return nil // no drafts saved yet
+			}
+			return err
+		}
+		if d.IsDir() {
 			return nil
 		}
-		rel, _ := filepath.Rel(dir, path)
-		b, _ := os.ReadFile(path)
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
 		out[rel] = string(b)
 		return nil
 	})
-	return out
+	return out, err
 }
 
 var draftRe = regexp.MustCompile(`^(factory\.yaml|memory/[a-z0-9._-]+\.md|memory/decisions/[a-z0-9._-]+\.md)$`)
@@ -377,7 +391,11 @@ func (e *Engine) approveSetup(ctx context.Context, c *store.Card, p *store.Proje
 		return err
 	}
 	c.WorktreePath, c.Branch = wt, workspace.Branch(c.Key)
-	for name, content := range e.Drafts(p) {
+	drafts, err := e.Drafts(p)
+	if err != nil {
+		return err
+	}
+	for name, content := range drafts {
 		if err := e.Runner.WriteFile(ctx, filepath.Join(wt, ".factory", name), []byte(content)); err != nil {
 			return err
 		}
@@ -385,13 +403,23 @@ func (e *Engine) approveSetup(ctx context.Context, c *store.Card, p *store.Proje
 	pointer := "\n\n## thefactory\n\nProject knowledge lives in `.factory/memory/` (project, architecture, conventions, decisions, gotchas). Read the relevant files before changing code.\n"
 	for _, f := range []string{"CLAUDE.md", "AGENTS.md"} {
 		path := filepath.Join(wt, f)
-		cur, _ := sandbox.ReadFile(wt, path)
+		// A symlink (often CLAUDE.md -> AGENTS.md) gets the pointer through
+		// its target; writing through it would replace the target.
+		if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+			continue
+		}
+		cur, err := sandbox.ReadFile(wt, path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 		if !strings.Contains(string(cur), ".factory/memory") {
 			text := strings.TrimRight(string(cur), "\n") + pointer
 			if len(cur) == 0 {
 				text = "# " + f + strings.TrimPrefix(pointer, "\n")
 			}
-			e.Runner.WriteFile(ctx, path, []byte(text))
+			if err := e.Runner.WriteFile(ctx, path, []byte(text)); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := gitx.CommitAll(ctx, e.Runner, wt, "chore: set up thefactory (.factory/)"); err != nil {
