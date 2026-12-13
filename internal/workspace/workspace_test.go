@@ -85,8 +85,8 @@ func TestGreenfieldOrphanWorktree(t *testing.T) {
 	if err := m.Sync(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	if m.HasCommits(ctx, p) {
-		t.Fatal("empty repo has commits?")
+	if has, err := m.HasCommits(ctx, p); err != nil || has {
+		t.Fatalf("empty repo: has=%v err=%v", has, err)
 	}
 	wt, _, err := m.CreateWorktree(ctx, p, "FAC-1")
 	if err != nil {
@@ -113,5 +113,24 @@ func TestSkillOverride(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(wt, ".claude/skills/factory-review/SKILL.md"))
 	if string(b) != "override" {
 		t.Fatalf("override not linked: %q", b)
+	}
+}
+
+// A broken clone must report an error, not "greenfield": the risk rules relax
+// for a repo without commits.
+func TestHasCommitsReportsGitFailure(t *testing.T) {
+	ctx := context.Background()
+	m, p, _ := setup(t, true)
+	if err := m.Sync(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := m.HasCommits(ctx, p); err != nil || !has {
+		t.Fatalf("seeded repo: has=%v err=%v", has, err)
+	}
+	if err := os.WriteFile(filepath.Join(m.RepoPath(p.Name), ".git", "HEAD"), []byte("garbage\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := m.HasCommits(ctx, p); err == nil {
+		t.Fatalf("broken clone: has=%v with no error", has)
 	}
 }

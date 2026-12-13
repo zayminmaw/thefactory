@@ -53,7 +53,10 @@ func (e *Engine) sync(ctx context.Context, p *store.Project) (bool, error) {
 	if err := e.WS.Sync(ctx, wp); err != nil {
 		return false, err
 	}
-	has := e.WS.HasCommits(ctx, wp)
+	has, err := e.WS.HasCommits(ctx, wp)
+	if err != nil {
+		return false, err
+	}
 	if has {
 		// Keep the clone's checkout at the default branch for read-only roles.
 		e.Runner.Git(ctx, e.WS.RepoPath(p.Name), "checkout", "-q", "-f", "-B", p.DefaultBranch, "origin/"+p.DefaultBranch)

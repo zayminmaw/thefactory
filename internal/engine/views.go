@@ -41,7 +41,11 @@ func (e *Engine) CardDiff(ctx context.Context, id int64) (*DiffView, error) {
 		return v, nil
 	}
 	base := v.Base
-	if !e.WS.HasCommits(ctx, wp) {
+	has, err := e.WS.HasCommits(ctx, wp)
+	if err != nil {
+		return nil, err
+	}
+	if !has {
 		base = ""
 	}
 	v.Diff, _ = gitx.Diff(ctx, e.Runner, repo, base, br)

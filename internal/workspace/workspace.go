@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -101,10 +102,16 @@ func (m *Manager) writeExclude(ctx context.Context, repo string) error {
 }
 
 // HasCommits reports whether origin/<default> exists (false for an empty
-// greenfield repo).
-func (m *Manager) HasCommits(ctx context.Context, p Project) bool {
-	_, err := m.Run.Git(ctx, m.RepoPath(p.Name), "rev-parse", "--verify", "-q", "origin/"+p.DefaultBranch)
-	return err == nil
+// greenfield repo). A git failure is returned as an error, never as false.
+// for-each-ref exits 0 whether or not the ref exists, so a non-zero exit is
+// always a real failure (rev-parse --verify exits 1 for both, as does sudo).
+func (m *Manager) HasCommits(ctx context.Context, p Project) (bool, error) {
+	ref := "refs/remotes/origin/" + p.DefaultBranch
+	out, err := m.Run.Git(ctx, m.RepoPath(p.Name), "for-each-ref", "--format=%(refname)", "--", ref)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(strings.Split(out, "\n"), ref), nil
 }
 
 // BaseRef is the ref card branches start from and rebase onto.
@@ -129,7 +136,9 @@ func (m *Manager) CreateWorktree(ctx context.Context, p Project, key string) (st
 	var err error
 	if _, e := m.Run.Git(ctx, repo, "rev-parse", "--verify", "-q", "refs/heads/"+br); e == nil {
 		_, err = m.Run.Git(ctx, repo, "worktree", "add", "-q", wt, br)
-	} else if m.HasCommits(ctx, p) {
+	} else if has, herr := m.HasCommits(ctx, p); herr != nil {
+		return "", false, herr
+	} else if has {
 		_, err = m.Run.Git(ctx, repo, "worktree", "add", "-q", "--no-track", "-b", br, wt, BaseRef(p))
 	} else {
 		// Greenfield: the repo has no commits yet.
