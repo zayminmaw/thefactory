@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -313,6 +314,104 @@ func TestChangelog(t *testing.T) {
 	}
 	if strings.Count(doc, "### Added") != 2 || !strings.Contains(doc, "### Fixed\n- Four\n- Three") || !strings.Contains(doc, "- Two\n- One") {
 		t.Fatal(doc)
+	}
+}
+
+// A backend can be turned off after a job picked it: waiting jobs must move to
+// the other backend, and running jobs must hold a slot on it before using it.
+func TestBackendSwitchWhileWaitingOrRunning(t *testing.T) {
+	h := newHarness(t, nil)
+	h.waitFor("backends checked", func() bool { return h.e.backendUsable("claude") && h.e.backendUsable("codex") })
+	cfg := config.DefaultProject()
+	first := h.e.resolveBackend(nil, cfg, RoleImplementer)
+	other := map[string]string{"claude": "codex", "codex": "claude"}[first]
+
+	// acquire waits on a rate-limited backend; turning it off moves the job.
+	h.e.markRateLimited(first, time.Now().Add(time.Hour))
+	got := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(h.ctx, 20*time.Second)
+	defer cancel()
+	go func() {
+		release, err := h.e.acquire(ctx, otherJob("idea", 1), cfg, []string{RoleImplementer})
+		if err == nil {
+			defer release()
+			h.e.mu.Lock()
+			if bs := h.e.running[otherJob("idea", 1)].backends; !slices.Equal(bs, []string{other}) {
+				err = fmt.Errorf("claimed %v, want [%s]", bs, other)
+			}
+			h.e.mu.Unlock()
+		}
+		got <- err
+	}()
+	time.Sleep(300 * time.Millisecond)
+	off := []string{first}
+	if _, err := h.e.PatchSettings(SettingsPatch{DisabledBackends: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-got; err != nil {
+		t.Fatalf("acquire after turning %s off: %v", first, err)
+	}
+
+	// A running job that switches backends waits for room on the new one.
+	h.e.mu.Lock()
+	h.e.Settings.Concurrency.PerBackend = 1
+	h.e.running[cardJob(1)] = stageSlot{backends: []string{first}}
+	h.e.running[cardJob(2)] = stageSlot{backends: []string{other}}
+	h.e.mu.Unlock()
+	if h.e.addBackend(cardJob(1), other) {
+		t.Fatalf("card 1 took a %s slot past PerBackend", other)
+	}
+	h.e.releaseJob(cardJob(2))
+	hctx, hcancel := context.WithTimeout(h.ctx, 10*time.Second)
+	defer hcancel()
+	if err := h.e.holdBackend(hctx, cardJob(1), other); err != nil {
+		t.Fatal(err)
+	}
+	h.e.mu.Lock()
+	bs := h.e.running[cardJob(1)].backends
+	h.e.mu.Unlock()
+	if !slices.Equal(bs, []string{first, other}) {
+		t.Fatalf("card 1 holds %v", bs)
+	}
+	if !h.e.addBackend(otherJob("untracked", 1), other) {
+		t.Fatal("a job the scheduler doesn't track must not wait")
+	}
+	h.e.releaseJob(cardJob(1))
+}
+
+func TestDisabledBackendFallsBack(t *testing.T) {
+	h := newHarness(t, nil)
+	h.waitFor("backends checked", func() bool { return h.e.backendUsable("claude") && h.e.backendUsable("codex") })
+	cfg := config.DefaultProject()
+	if got := h.e.resolveBackend(nil, cfg, RoleReviewer); got != "codex" {
+		t.Fatalf("reviewer = %s, want codex", got)
+	}
+	off := []string{"codex", "codex"}
+	if _, err := h.e.PatchSettings(SettingsPatch{DisabledBackends: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(h.e.Settings.DisabledBackends, []string{"codex"}) {
+		t.Fatalf("disabled = %v", h.e.Settings.DisabledBackends)
+	}
+	if got := h.e.resolveBackend(nil, cfg, RoleReviewer); got != "claude" {
+		t.Fatalf("reviewer with codex off = %s, want claude", got)
+	}
+	if h.e.backendReady("codex") {
+		t.Fatal("a disabled backend must not be ready")
+	}
+	for _, v := range h.e.BackendStatuses() {
+		if v.Name == "codex" && (v.State != "disabled" || v.Enabled) {
+			t.Fatalf("codex view = %+v", v)
+		}
+	}
+	bad := []string{"gpt"}
+	if _, err := h.e.PatchSettings(SettingsPatch{DisabledBackends: &bad}); err == nil {
+		t.Fatal("unknown backend accepted")
+	}
+	none := []string{}
+	h.e.PatchSettings(SettingsPatch{DisabledBackends: &none})
+	if !h.e.backendReady("codex") {
+		t.Fatal("codex should be ready again")
 	}
 }
 

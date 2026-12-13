@@ -184,12 +184,19 @@ func (p *claudeParser) Parse(line []byte) []Event {
 			NumTurns:   l.NumTurns,
 		}
 		if !r.OK {
-			r.Error = l.Subtype
-			if len(l.Errors) > 0 {
-				r.Error += ": " + strings.Join(l.Errors, "; ")
-			} else if l.Result != "" {
-				r.Error += ": " + truncate(l.Result, 500)
+			// The subtype says why the run ended (error_max_turns, ...). Claude reports some
+			// failures, such as "Not logged in", as subtype "success" with is_error set; that
+			// subtype explains nothing, so only the message is kept.
+			var parts []string
+			if l.Subtype != "" && l.Subtype != "success" {
+				parts = append(parts, l.Subtype)
 			}
+			if len(l.Errors) > 0 {
+				parts = append(parts, strings.Join(l.Errors, "; "))
+			} else if l.Result != "" {
+				parts = append(parts, truncate(l.Result, 500))
+			}
+			r.Error = cmp.Or(strings.Join(parts, ": "), "failed")
 		}
 		p.result = &r
 		return nil

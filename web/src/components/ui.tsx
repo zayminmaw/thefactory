@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { errorMessage } from "../api/client";
-import { IconChevronDown, IconChevronRight } from "./icons";
+import { describeError, type FriendlyError } from "../lib/errors";
+import { IconAlert, IconChevronDown, IconChevronRight } from "./icons";
 
 /** Joins class names, skipping falsy ones. */
 export function cx(...parts: (string | false | null | undefined)[]): string {
@@ -100,8 +100,37 @@ export function Loading({ what }: { what?: string }) {
   return <p className="flex items-center gap-2 p-1 text-[13px] text-ink-faint">Loading{what ? ` ${what}` : ""}…</p>;
 }
 
+/** The raw error text, small and monospace, under a friendly message. Long text scrolls. */
+export function RawError({ text, className }: { text: string; className?: string }) {
+  return (
+    <pre
+      className={cx("max-h-28 overflow-auto font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-ink-faint", className)}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {text}
+    </pre>
+  );
+}
+
+/** An error for people: a plain sentence, the next step when there is one, and the raw message underneath. */
+export function ErrorText({ error, friendly, className }: { error?: unknown; friendly?: FriendlyError; className?: string }) {
+  const f = friendly ?? describeError(error);
+  return (
+    <div className={cx("flex min-w-0 flex-col gap-0.5 text-[13px]", className)}>
+      <span className="font-medium text-err">{f.title}</span>
+      {f.hint && <span className="text-ink-muted">{f.hint}</span>}
+      {f.raw && <RawError text={f.raw} className="mt-1" />}
+    </div>
+  );
+}
+
 export function ErrorNote({ error }: { error: unknown }) {
-  return <p className="rounded-lg bg-err-soft px-3 py-2 text-[13px] text-err">{errorMessage(error)}</p>;
+  return (
+    <div role="alert" className="flex gap-2.5 rounded-lg border border-err/20 bg-err-soft px-3.5 py-2.5">
+      <IconAlert className="mt-0.5 shrink-0 text-err" />
+      <ErrorText error={error} />
+    </div>
+  );
 }
 
 /** Inline placeholder for an empty list or panel. */
@@ -288,7 +317,8 @@ export function Menu({
 }: {
   trigger: (props: { open: boolean; toggle: () => void }) => ReactNode;
   children: (close: () => void) => ReactNode;
-  align?: "left" | "right";
+  /** "stretch" makes the menu exactly as wide as its trigger. */
+  align?: "left" | "right" | "stretch";
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -312,7 +342,7 @@ export function Menu({
           role="menu"
           className={cx(
             "absolute z-40 mt-1 min-w-52 overflow-hidden rounded-lg border border-line bg-raised p-1 shadow-pop animate-in",
-            align === "right" ? "right-0" : "left-0",
+            align === "right" ? "right-0" : align === "stretch" ? "inset-x-0" : "left-0",
           )}
         >
           {children(() => setOpen(false))}

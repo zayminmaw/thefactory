@@ -37,19 +37,19 @@ func (e *Engine) backendReady(name string) bool {
 	if !ok {
 		return false
 	}
-	return st.status.Installed && st.status.SignedIn && time.Now().After(st.rateLimitUntil)
+	return e.Settings.BackendEnabled(name) && st.status.Installed && st.status.SignedIn && time.Now().After(st.rateLimitUntil)
 }
 
 func (e *Engine) backendUsable(name string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	st, ok := e.bstate[name]
-	return ok && st.status.Installed && st.status.SignedIn
+	return ok && e.Settings.BackendEnabled(name) && st.status.Installed && st.status.SignedIn
 }
 
 // resolveBackend picks the backend for a role: the card override, then
-// factory.yaml. If that backend is not signed in, any signed-in backend is
-// used. The Reviewer prefers the other vendor from the Implementer's.
+// factory.yaml. If that backend is turned off or not signed in, any enabled,
+// signed-in backend is used. The Reviewer prefers the other vendor from the Implementer's.
 func (e *Engine) resolveBackend(c *store.Card, cfg config.Project, role string) string {
 	want := roleConfig(cfg, role).Backend
 	if c != nil {
@@ -96,6 +96,7 @@ func (e *Engine) markRateLimited(name string, until time.Time) {
 // ---- agent step
 
 type agentReq struct {
+	Job       jobKey // the scheduler job whose slots the run uses; a card's job when empty
 	Card      *store.Card
 	Project   *store.Project
 	Cfg       config.Project
@@ -132,6 +133,9 @@ func (r agentRes) decode(v any) error {
 // the context pack, streams events to SQLite and the live stream, detects
 // stalls (one retry with backoff), and reads questions.json.
 func (e *Engine) runAgent(ctx context.Context, req agentReq) (agentRes, error) {
+	if req.Job == "" && req.Card != nil {
+		req.Job = cardJob(req.Card.ID)
+	}
 	var res agentRes
 	for attempt := 1; attempt <= 2; attempt++ {
 		r, stalled, err := e.runAgentOnce(ctx, req, attempt)
@@ -165,6 +169,14 @@ func (e *Engine) runAgentOnce(ctx context.Context, req agentReq, attempt int) (a
 	be, ok := e.Backends[bname]
 	if !ok {
 		return agentRes{}, false, fmt.Errorf("backend %q not configured", bname)
+	}
+	if !e.addBackend(req.Job, bname) {
+		if req.Card != nil {
+			e.note(ctx, req.Card.ID, "system", "note", fmt.Sprintf("%s now runs on %s; waiting for a free %s slot.", req.Role, bname, bname))
+		}
+		if err := e.holdBackend(ctx, req.Job, bname); err != nil {
+			return agentRes{}, false, err
+		}
 	}
 	model := e.Settings.Model(bname, rc.Tier)
 	effort := e.Settings.Effort(bname, rc.Tier, rc.Effort)

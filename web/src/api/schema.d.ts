@@ -36,6 +36,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Git repos in the mounted source folder (and one level below), for the New project picker and `factory add`. */
+        get: operations["listSources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{id}": {
         parameters: {
             query?: never;
@@ -696,14 +713,47 @@ export interface components {
             /** Format: int64 */
             created_at: number;
         };
+        /** @description Give repo_url or source_path. Everything else is optional and derived from the repo. */
         NewProject: {
-            name: string;
+            /** @description Default: the folder or URL name, lower-cased */
+            name?: string;
             repo_url?: string;
-            /** @description A repo bind-mounted under /mnt/source */
+            /** @description A repo bind-mounted under /mnt/source; see /api/sources */
             source_path?: string;
+            /** @description Default: main, then master, then the source repo's checked-out branch */
             default_branch?: string;
             key_prefix?: string;
             greenfield?: boolean;
+        };
+        SourceList: {
+            /** @description The folder scanned, as the server sees it */
+            root: string;
+            sources: components["schemas"]["Source"][];
+        };
+        Source: {
+            /** @description Suggested project name */
+            name: string;
+            /** @description The source_path to create the project with */
+            path: string;
+            /** @description Path under the root */
+            rel: string;
+            /** @description Suggested default branch */
+            branch: string;
+            /** @description Checked out in the user's repo; empty when detached */
+            current_branch: string;
+            /** @description HEAD commit; empty when the repo has no commits */
+            head: string;
+            /** @description No commits yet: the project starts greenfield */
+            empty: boolean;
+            /** @description .factory/factory.yaml exists, so there is no onboarding scan */
+            has_config: boolean;
+            /** @description Suggested card key prefix */
+            key_prefix: string;
+            /**
+             * Format: int64
+             * @description A project already using this repo
+             */
+            project_id: number | null;
         };
         ProjectPatch: {
             default_branch?: string;
@@ -950,7 +1000,9 @@ export interface components {
         Backend: {
             name: string;
             /** @enum {string} */
-            state: "ready" | "busy" | "rate_limited" | "signed_out" | "not_installed";
+            state: "ready" | "busy" | "rate_limited" | "signed_out" | "not_installed" | "disabled";
+            /** @description False when the user turned this backend off; no run starts on it. */
+            enabled: boolean;
             version: string;
             detail: string;
             running: number;
@@ -1000,6 +1052,8 @@ export interface components {
             stall_minutes: number;
             docker_socket: boolean;
             exposed: boolean;
+            /** @description Backends the user turned off. */
+            disabled_backends: string[];
         };
         SettingsPatch: {
             concurrency?: {
@@ -1018,6 +1072,8 @@ export interface components {
                 };
             };
             stall_minutes?: number;
+            /** @description Replaces the list of turned-off backends. Roles set to one fall back to an enabled backend; runs already going finish. */
+            disabled_backends?: string[];
         };
         Setup: {
             project: components["schemas"]["Project"];
@@ -1195,6 +1251,26 @@ export interface operations {
                 };
             };
             400: components["responses"]["Error"];
+        };
+    };
+    listSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description sources */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceList"];
+                };
+            };
         };
     };
     getProject: {

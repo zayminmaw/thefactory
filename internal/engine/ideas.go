@@ -118,7 +118,7 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 	if p.Settings.Greenfield {
 		mode = "greenfield project (nothing built yet; an initializer card scaffolds the stack first)"
 	}
-	res, err := e.runAgent(ctx, agentReq{Project: p, Cfg: cfg, Role: RoleTicketWriter, Dir: repo,
+	res, err := e.runAgent(ctx, agentReq{Job: otherJob("idea", id), Project: p, Cfg: cfg, Role: RoleTicketWriter, Dir: repo,
 		Prompt: "Continue the idea chat. Ask what you need to know; write draft cards with acceptance criteria once the goal is clear.",
 		Sections: []section{{Title: "Project", Body: p.Name + ": " + mode}, {Title: "Conversation so far", Body: conv.String(), Data: true},
 			{Title: "Cards already on the board", Body: existing.String(), Data: true}, e.memorySection(repo, conv.String())}})

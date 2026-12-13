@@ -6,7 +6,7 @@ The board is the home screen; everything else opens from a card. Built in React 
 
 A left sidebar holds everything that is not the page itself:
 
-- **Project switcher** at the top (one instance holds several projects; the backend limits are shared across them), with "New project" in its menu.
+- **Project switcher** at the top (one instance holds several projects; the backend limits are shared across them), with "New project" in its menu. New project lists the repos in the mounted source folder to pick from, with cloning from a URL as the secondary path (see [Workspace](workspace.md#adding-a-project)).
 - **Project pages:** Board, Needs you (with a red count when gates are open), Ideas, Metrics, Project setup.
 - **Factory:** Agents and settings. Pages outside a project keep the last project's navigation.
 - **Footer:** each backend's state and running count, the desktop-alerts switch, and the live-update status.
@@ -22,7 +22,7 @@ A banner under the page shows when the project is cloning, onboarding or in erro
 | Needs you inbox | A queue of open gates, oldest first: kind, card key and title, and a one-line reason (headline plus the telling error line; the full log is folded). The detail shows the decision bar (note and buttons) above the evidence for that gate | Approve, reject with a note, hand a hint back (`j/k`, `a`) |
 | Ideas | A chat with the Ticket Writer, with example prompts when empty; draft cards appear in a side panel as they are written | Edit drafts, send to To do |
 | Project setup | Repository facts, baseline CI result and log, hooks found, editable setup files, onboarding scan results | Save, run baseline again, approve setup |
-| Agents and settings | A card per backend (state, version, running, sign-in buttons), the sign-in terminal, the tier table (model and effort per backend), concurrency limits, server facts | Open terminal, run check, save settings |
+| Agents and settings | A card per backend (state, version, running, sign-in buttons, on/off switch), the sign-in terminal, the tier table (model and effort per backend), concurrency limits, server facts | Open terminal, run check, turn a backend on or off, save settings |
 | Metrics | This week's headline numbers with change vs last week and a 12-week sparkline, the per-week table, and runs per role and backend | — |
 
 Design notes:
@@ -32,6 +32,7 @@ Design notes:
 - A card dragged from To do to Ready stays in To do on the server until the Spec Checker passes. The board draws it in Ready right away, dashed and not draggable, marked "Spec check queued" or "Checking spec…" (`boardColumn` in lib/moves.ts). If the check raises questions it moves to Needs you; if it fails it returns to To do.
 - Live updates come from one SSE stream; the board never polls.
 - Run logs render the stream as readable steps (tool calls folded, text shown), not raw JSON.
-- Gate summaries can carry a CI log tail; the UI shows `gateReason` (headline plus error line) and folds the rest.
+- Gate summaries can carry a CI log tail; the UI shows `gateReason` (headline plus error line) and folds the rest. The gate detail does not repeat a reason that only restates its heading, and hides internal ids from the payload.
+- Errors read as a plain sentence with the next step when there is one, and the raw message underneath in small monospace (`describeError` in lib/errors.ts, shown by `ErrorNote`, `ErrorText` and error toasts). The server keeps its messages short and factual; the board does the wording.
 - Keyboard: `n` new card, `j/k` move between cards, `a` approve in the inbox.
 - Browser notifications (opt-in) when a card enters Needs you. See [Metrics](metrics.md) for what the Metrics page measures.

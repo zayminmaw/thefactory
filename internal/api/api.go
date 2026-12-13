@@ -3,6 +3,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -46,6 +47,7 @@ func (s *Server) Router() http.Handler {
 		r.Get("/health", s.health)
 		r.Get("/projects", s.listProjects)
 		r.Post("/projects", s.createProject)
+		r.Get("/sources", s.listSources)
 		r.Get("/projects/{id}", get(st.GetProject))
 		r.Patch("/projects/{id}", s.patchProject)
 		r.Put("/projects/{id}/columns/{column}/mode", s.setColumnMode)
@@ -263,6 +265,15 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, p)
+}
+
+func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
+	src, err := s.E.ListSources(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"root": cmp.Or(s.E.SourceRoot, engine.DefaultSourceRoot), "sources": src})
 }
 
 func (s *Server) patchProject(w http.ResponseWriter, r *http.Request) {
@@ -592,9 +603,14 @@ func errString(err error) string {
 
 func (s *Server) settingsView() map[string]any {
 	st := s.E.Settings
+	off := st.DisabledBackends
+	if off == nil {
+		off = []string{}
+	}
 	return map[string]any{"port": st.Port, "concurrency": st.Concurrency, "models": st.Models, "efforts": st.Efforts,
 		"tiers": config.ModelTiers, "effort_levels": config.EffortLevels, "retention": st.Retention,
-		"preview_ports": st.PreviewPorts, "stall_minutes": st.StallMinutes, "docker_socket": st.DockerSocket, "exposed": st.Network.Exposed}
+		"preview_ports": st.PreviewPorts, "stall_minutes": st.StallMinutes, "docker_socket": st.DockerSocket, "exposed": st.Network.Exposed,
+		"disabled_backends": off}
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -611,6 +627,7 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.E.Bus.Publish(bus.Event{Type: "backend.status", Data: s.E.BackendStatuses()})
 	s.E.Wake()
 	writeJSON(w, 200, s.settingsView())
 }

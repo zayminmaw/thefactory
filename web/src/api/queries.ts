@@ -5,6 +5,7 @@ import type { Gate, GateDecision } from "./types";
 /** Query keys. live/stream.ts writes into these from SSE events. */
 export const qk = {
   projects: ["projects"] as const,
+  sources: ["sources"] as const,
   project: (id: number) => ["project", id] as const,
   cards: (projectId: number) => ["cards", projectId] as const,
   card: (id: number) => ["card", id] as const,
@@ -24,6 +25,11 @@ export const qk = {
 };
 
 const id = (n: number) => ({ params: { path: { id: n } } });
+
+/** Repos in the mounted source folder. Refetched each time the picker opens, since the folder changes outside the factory. */
+export function useSources() {
+  return useQuery({ queryKey: qk.sources, queryFn: () => unwrap(api.GET("/api/sources")), staleTime: 0, refetchOnMount: "always" });
+}
 
 export function useProjects() {
   return useQuery({ queryKey: qk.projects, queryFn: () => unwrap(api.GET("/api/projects")) });

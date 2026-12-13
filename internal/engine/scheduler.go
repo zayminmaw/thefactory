@@ -100,7 +100,8 @@ func (e *Engine) RefreshBackends(ctx context.Context) {
 // BackendView is what the UI shows per backend.
 type BackendView struct {
 	Name             string `json:"name"`
-	State            string `json:"state"` // ready | busy | rate_limited | signed_out | not_installed
+	State            string `json:"state"` // ready | busy | rate_limited | signed_out | not_installed | disabled
+	Enabled          bool   `json:"enabled"`
 	Version          string `json:"version"`
 	Detail           string `json:"detail"`
 	Running          int    `json:"running"`
@@ -114,7 +115,7 @@ func (e *Engine) BackendStatuses() []BackendView {
 	defer e.mu.Unlock()
 	var out []BackendView
 	for name, st := range e.bstate {
-		v := BackendView{Name: name, Version: st.status.Version, Detail: st.status.Detail, Limit: e.Settings.Concurrency.PerBackend}
+		v := BackendView{Name: name, Version: st.status.Version, Detail: st.status.Detail, Limit: e.Settings.Concurrency.PerBackend, Enabled: e.Settings.BackendEnabled(name)}
 		for _, s := range e.running {
 			for _, b := range s.backends {
 				if b == name {
@@ -126,6 +127,8 @@ func (e *Engine) BackendStatuses() []BackendView {
 			v.CheckedAt = st.checkedAt.UnixMilli()
 		}
 		switch {
+		case !v.Enabled:
+			v.State = "disabled"
 		case !st.status.Installed:
 			v.State = "not_installed"
 		case !st.status.SignedIn:
@@ -209,6 +212,16 @@ func (e *Engine) tryClaim(key jobKey, need stageSlot) bool {
 	if _, busy := e.running[key]; busy {
 		return false
 	}
+	if !e.roomLocked(need.backends, need.build) {
+		return false
+	}
+	e.running[key] = need
+	return true
+}
+
+// roomLocked reports whether the backends (and a build slot, if asked) have
+// room. The caller holds e.mu.
+func (e *Engine) roomLocked(backends []string, build bool) bool {
 	perB := map[string]int{}
 	nb := 0
 	for _, s := range e.running {
@@ -219,16 +232,46 @@ func (e *Engine) tryClaim(key jobKey, need stageSlot) bool {
 			nb++
 		}
 	}
-	for _, b := range need.backends {
+	for _, b := range backends {
 		if perB[b] >= e.Settings.Concurrency.PerBackend {
 			return false
 		}
 	}
-	if need.build && nb >= e.Settings.Concurrency.Build {
+	return !build || nb < e.Settings.Concurrency.Build
+}
+
+// addBackend makes a running job hold a slot on a backend, if the backend is
+// ready and has room. It reports true when the job holds the slot, or when the
+// scheduler doesn't track the job.
+func (e *Engine) addBackend(key jobKey, name string) bool {
+	ready := e.backendReady(name)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s, ok := e.running[key]
+	if !ok || slices.Contains(s.backends, name) {
+		return true
+	}
+	if !ready || !e.roomLocked([]string{name}, false) {
 		return false
 	}
-	e.running[key] = need
+	s.backends = append(slices.Clip(s.backends), name)
+	e.running[key] = s
 	return true
+}
+
+// holdBackend waits until a running job holds a slot on a backend. A role's
+// backend can change after its job claimed slots (the user turned one off), and
+// the run must not start on the new backend without a slot. The old backend's
+// slot stays held until the job ends.
+func (e *Engine) holdBackend(ctx context.Context, key jobKey, name string) error {
+	for !e.addBackend(key, name) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return nil
 }
 
 // releaseJob frees a job's slots.

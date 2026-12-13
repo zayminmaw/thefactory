@@ -135,6 +135,7 @@ function ProjectSwitcher({
   return (
     <Menu
       className="w-full"
+      align="stretch"
       trigger={({ toggle, open }) => (
         <button
           type="button"

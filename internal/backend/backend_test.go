@@ -166,3 +166,16 @@ func TestCodexArgsAndFailures(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestClaudeErrorDropsSuccessSubtype(t *testing.T) {
+	p := &claudeParser{msgIDs: map[string]bool{}}
+	p.Parse([]byte(`{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}`))
+	if r := p.Finish(1, ""); r.OK || r.Error != "Not logged in · Please run /login" {
+		t.Fatalf("%+v", r)
+	}
+	p = &claudeParser{msgIDs: map[string]bool{}}
+	p.Parse([]byte(`{"type":"result","subtype":"error_max_turns","is_error":true}`))
+	if r := p.Finish(1, ""); r.Error != "error_max_turns" {
+		t.Fatalf("%+v", r)
+	}
+}

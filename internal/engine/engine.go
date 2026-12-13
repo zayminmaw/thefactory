@@ -37,6 +37,7 @@ type Engine struct {
 	Pusher       gitd.Pusher
 	Previews     *preview.Manager
 	SmokeScript  string // path of smoke.cjs
+	SourceRoot   string // where the user's repos are mounted (default /mnt/source)
 	Log          *slog.Logger
 
 	mu         sync.Mutex

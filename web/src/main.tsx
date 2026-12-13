@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { MutationCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "react-router/dom";
 import { router } from "./App";
-import { errorMessage } from "./api/client";
+import { describeError } from "./lib/errors";
 import { showToast, ToastProvider } from "./components/Toast";
 import "./styles.css";
 
@@ -13,7 +13,7 @@ const queryClient = new QueryClient({
   mutationCache: new MutationCache({
     onError: (e, _vars, _ctx, mutation) => {
       if (mutation.meta?.toastError === false) return;
-      showToast(errorMessage(e), "error");
+      showToast(describeError(e), "error");
     },
   }),
   defaultOptions: {

@@ -144,3 +144,16 @@ export const IconFactory = (p: P) => (
     <path d="M2 14V7.5l3.5 2.2V7.5L9 9.7V4.5h2.5V2h2v12z" />
   </Svg>
 );
+
+export const IconFolder = (p: P) => (
+  <Svg {...p}>
+    <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.5 1.6h4.9A1.5 1.5 0 0 1 14 6.1v5.4a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" />
+  </Svg>
+);
+
+export const IconSearch = (p: P) => (
+  <Svg {...p}>
+    <circle cx="7" cy="7" r="4.25" />
+    <path d="m10.2 10.2 3.3 3.3" />
+  </Svg>
+);

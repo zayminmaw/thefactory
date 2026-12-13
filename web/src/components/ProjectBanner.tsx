@@ -1,7 +1,7 @@
 import { useProject } from "../hooks";
 import { Spinner } from "./Badges";
 import { IconAlert } from "./icons";
-import { cx } from "./ui";
+import { cx, ErrorText } from "./ui";
 
 /** Shown when the current project is not ready (cloning, onboarding, error). */
 export function ProjectBanner() {
@@ -18,13 +18,14 @@ export function ProjectBanner() {
     <div
       role="status"
       className={cx(
-        "flex items-center gap-2.5 border-b px-6 py-2 text-[13px]",
+        cx("flex gap-2.5 border-b px-6 py-2 text-[13px]", error ? "items-start" : "items-center"),
         error ? "border-err/20 bg-err-soft text-err" : "border-info/20 bg-info-soft text-info",
       )}
     >
-      {error ? <IconAlert /> : <Spinner className="border-info/25 border-t-info" />}
-      <b className="font-semibold">{label[p.status] ?? p.status}</b>
-      {p.status_detail && <span className="truncate text-ink-muted">{p.status_detail}</span>}
+      {error ? <IconAlert className="mt-0.5 shrink-0" /> : <Spinner className="border-info/25 border-t-info" />}
+      <b className="shrink-0 font-semibold">{label[p.status] ?? p.status}</b>
+      {p.status_detail &&
+        (error ? <ErrorText error={p.status_detail} className="flex-1" /> : <span className="truncate text-ink-muted">{p.status_detail}</span>)}
     </div>
   );
 }
