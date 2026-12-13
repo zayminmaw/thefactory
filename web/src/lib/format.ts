@@ -40,3 +40,10 @@ export function pct(x: number): string {
 export function num(x: number, digits = 1): string {
   return Number.isFinite(x) ? x.toFixed(digits) : "–";
 }
+
+/** "spec_checker" -> "Spec checker". */
+/** snake_case key to a sentence-case label: "test_author" -> "Test author". */
+export function humanize(key: string): string {
+  const s = key.replace(/_/g, " ").trim();
+  return s ? s[0].toUpperCase() + s.slice(1) : "";
+}

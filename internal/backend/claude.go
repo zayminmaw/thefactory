@@ -44,6 +44,9 @@ func (c *Claude) Args(spec RunSpec) []string {
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
 	}
+	if spec.Effort != "" {
+		args = append(args, "--effort", spec.Effort)
+	}
 	switch spec.Tools {
 	case ToolsEdit, ToolsEditBash:
 		if c.Bypass && spec.Tools == ToolsEditBash {

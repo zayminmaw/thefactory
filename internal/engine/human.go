@@ -168,7 +168,7 @@ func (e *Engine) MoveCard(ctx context.Context, id int64, to string, position *fl
 		}
 	case board.MoveReset:
 		e.interrupt(c.ID)
-		e.Store.CloseOpenGatesForCard(ctx, c.ID, "card moved to To do by hand")
+		e.closeGatesForCard(ctx, c.ID, "card moved to To do by hand")
 		e.Previews.Stop(previewKey("card", c.ID))
 		c.SpecRequested, c.ReviewRound, c.Hint, c.ReturnColumn, c.StageAttempt, c.PreviewPort = false, 0, "", "", 0, 0
 		if err := e.move(ctx, c, board.ToDo, "human", "moved back to To do (run cancelled)"); err != nil {
@@ -426,4 +426,13 @@ func (e *Engine) takeOver(ctx context.Context, c *store.Card, p *store.Project) 
 		gitx.CommitAll(ctx, e.Runner, c.WorktreePath, c.Key+": work in progress (taken over)")
 	}
 	return e.pushCard(ctx, c, p, "taken over by human")
+}
+
+// closeGatesForCard rejects the card's open gates and publishes each change,
+// so open boards drop them from Needs you without a reload.
+func (e *Engine) closeGatesForCard(ctx context.Context, cardID int64, note string) {
+	closed, _ := e.Store.CloseOpenGatesForCard(ctx, cardID, note)
+	for _, g := range closed {
+		e.publishGate(g)
+	}
 }

@@ -1,0 +1,28 @@
+# Risk tiers and human gates
+
+The tier decides how much the human sees. Final tier = the higher of the Planner's tier and the rule-based tier. Rules can raise a tier; nothing an agent says can lower it. The rule check runs twice: once on the plan, and again on the real diff in Review.
+
+| Tier | Typical work | Plan approval | Push |
+| --- | --- | --- | --- |
+| Low | Copy, styles, small isolated fixes, tests only | No | Automatic when CI, Review and Verifying all pass |
+| Medium | New feature inside existing modules, a few files | No | Gatekeeper approves in Needs you |
+| High | Auth, payments, data migrations, public APIs, dependencies, infra | Yes, before Building | Gatekeeper approves in Needs you |
+
+## Rule-based tier (defaults, editable in `factory.yaml`)
+
+- **High** if the diff touches: migration folders, auth or payment paths, `Dockerfile`, CI config, `.env*` templates, dependency manifests or lockfiles, `.factory/` (except the handoff folder `.factory/run/`), `CLAUDE.md`, `AGENTS.md`, or any path listed under `risk.high_paths`.
+- **At least medium** if the diff changes more than 10 files or 300 lines, adds a new top-level module, or deletes any test.
+- **Low** otherwise, if the Planner also said low.
+
+## Gates in Needs you
+
+| Gate | Raised by | Human actions |
+| --- | --- | --- |
+| Spec questions | Spec Checker | Answer in the thread (returns to Ready and re-checks), or edit the card |
+| Plan approval | High tier | Approve, edit `plan.md` and approve, or reject with a comment (re-plans) |
+| Push approval | Medium and high tier | Push, request changes (back to Building with the comment), or close |
+| Fixer exhausted | Building | Give a hint and retry, take over by hand, or close |
+| Review rounds exhausted | Review | Overrule the Reviewer, add a hint, or close |
+| Memory proposal | Librarian | Accept (opens a PR or commits), edit, or reject |
+
+Every gate shows the evidence on one screen: the card, the plan, the diff, CI output, review findings, the Playwright report and the preview link. Nothing reaches the default branch except through a PR the user opens and merges, so the user's own review is the final gate for every tier.

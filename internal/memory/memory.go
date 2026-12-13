@@ -1,5 +1,5 @@
 // Package memory reads the persistent memory in a repo's .factory/memory/
-// and assembles each run's context pack (SPEC.md › Memory layer).
+// and assembles each run's context pack (docs/memory.md).
 // Agents never write memory directly.
 package memory
 

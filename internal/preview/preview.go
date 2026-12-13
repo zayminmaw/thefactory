@@ -1,5 +1,5 @@
 // Package preview starts each card's app on a port from a pool and runs
-// Playwright against it (SPEC.md › Verifying).
+// Playwright against it (docs/verification.md › Verifying).
 package preview
 
 import (

@@ -5,7 +5,9 @@ import { qk } from "../api/queries";
 import type { ACInput, Card, CardPatch, CardType } from "../api/types";
 import { CARD_TYPES, parseLabels } from "../lib/cardForm";
 import { raisableTiers } from "../lib/moves";
+import { IconLock, IconPlus, IconX } from "./icons";
 import { useToast } from "./Toast";
+import { Button, cx, Field, IconButton } from "./ui";
 
 /** Roles whose backend can be overridden per card (role names from the server's engine). */
 export const CARD_ROLES = ["spec_checker", "planner", "test_author", "implementer", "fixer", "reviewer", "release"];
@@ -63,7 +65,18 @@ function diffPatch(card: Card, f: Form): CardPatch {
   return p;
 }
 
-export function CardEditor({ card, allCards, compact }: { card: Card; allCards: Card[]; compact?: boolean }) {
+export function CardEditor({
+  card,
+  allCards,
+  compact,
+  onDone,
+}: {
+  card: Card;
+  allCards: Card[];
+  compact?: boolean;
+  /** Called after a save or a cancel; omit to keep the form open. */
+  onDone?: () => void;
+}) {
   const [f, setF] = useState<Form>(() => toForm(card));
   const qc = useQueryClient();
   const toast = useToast();
@@ -87,6 +100,7 @@ export function CardEditor({ card, allCards, compact }: { card: Card; allCards: 
       setBaseline(c);
       setF(toForm(c));
       toast("Saved", "ok");
+      onDone?.();
     },
   });
 
@@ -96,57 +110,53 @@ export function CardEditor({ card, allCards, compact }: { card: Card; allCards: 
 
   return (
     <form
-      className="editor"
+      className="flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
         if (dirty) save.mutate();
       }}
     >
-      <label className="field">
-        <span>Title</span>
+      <Field label="Title">
         <input value={f.title} onChange={(e) => set("title", e.target.value)} required />
-      </label>
-      <label className="field">
-        <span>Description</span>
+      </Field>
+      <Field label="Description" hint={compact ? undefined : "Markdown"}>
         <textarea rows={compact ? 3 : 6} value={f.description} onChange={(e) => set("description", e.target.value)} />
-      </label>
-      <div className="grid3">
-        <label className="field">
-          <span>Type</span>
+      </Field>
+      <div className="grid grid-cols-3 gap-3">
+        <Field label="Type">
           <select value={f.type} onChange={(e) => set("type", e.target.value as CardType)}>
             {CARD_TYPES.map((t) => (
               <option key={t}>{t}</option>
             ))}
           </select>
-        </label>
-        <label className="field">
-          <span>Priority</span>
+        </Field>
+        <Field label="Priority">
           <input type="number" value={f.priority} onChange={(e) => set("priority", Number(e.target.value) || 0)} />
-        </label>
-        <label className="field">
-          <span>Labels</span>
+        </Field>
+        <Field label="Labels">
           <input value={f.labels} placeholder="comma, separated" onChange={(e) => set("labels", e.target.value)} />
-        </label>
+        </Field>
       </div>
 
-      <div className="field">
-        <span>Blocked by</span>
-        <div className="chips">
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs font-medium text-ink-muted">Blocked by</span>
+        <div className="flex flex-wrap items-center gap-1.5">
           {f.blocked_by.map((id) => (
-            <span key={id} className="chip">
+            <span key={id} className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-subtle pr-0.5 pl-2 font-mono text-xs">
               {byId.get(id)?.key ?? `#${id}`}
-              <button type="button" className="ghost small" aria-label="Remove" onClick={() => set("blocked_by", f.blocked_by.filter((x) => x !== id))}>
-                ×
-              </button>
+              <IconButton label="Remove dependency" className="size-6" onClick={() => set("blocked_by", f.blocked_by.filter((x) => x !== id))}>
+                <IconX size={12} />
+              </IconButton>
             </span>
           ))}
           {others.length > 0 && (
             <select
               value=""
               aria-label="Add dependency"
+              className="h-7 w-auto py-0 text-[13px]"
               onChange={(e) => e.target.value && set("blocked_by", [...f.blocked_by, Number(e.target.value)])}
             >
-              <option value="">add…</option>
+              <option value="">Add dependency…</option>
               {others.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.key} {c.title}
@@ -154,76 +164,54 @@ export function CardEditor({ card, allCards, compact }: { card: Card; allCards: 
               ))}
             </select>
           )}
+          {!f.blocked_by.length && !others.length && <span className="text-[13px] text-ink-faint">No other cards</span>}
         </div>
       </div>
 
-      <div className="field">
-        <span>Acceptance criteria</span>
-        <ol className="acs">
-          {f.acs.map((ac, i) => {
-            const upd = (k: "given" | "when" | "then", v: string) =>
-              set("acs", f.acs.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
-            return (
-              <li key={ac.key || `new-${i}`} className="ac">
-                <div className="ac-head">
-                  <span className="mono">{ac.key || "new"}</span>
-                  {ac.locked && <span className="badge" title="Locked by the Test Author's contract tests">locked</span>}
-                  {!ac.locked && (
-                    <button type="button" className="ghost small" onClick={() => set("acs", f.acs.filter((_, j) => j !== i))}>
-                      remove
-                    </button>
-                  )}
-                </div>
-                <ACLines ac={ac} disabled={ac.locked} onChange={upd} />
-              </li>
-            );
-          })}
-        </ol>
-        <button type="button" className="small" onClick={() => set("acs", [...f.acs, { given: "", when: "", then: "" }])}>
-          Add criterion
-        </button>
-      </div>
+      <ACEditor acs={f.acs} onChange={(acs) => set("acs", acs)} />
 
       {!compact && (
-        <>
-          <div className="grid3">
-            <label className="field">
-              <span>Test Author</span>
+        <div className="flex flex-col gap-4 rounded-xl border border-line bg-canvas p-4">
+          <div className="text-xs font-semibold tracking-wide text-ink-faint uppercase">Pipeline</div>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Test Author">
               <select
                 value={f.test_author === null ? "" : f.test_author ? "on" : "off"}
                 onChange={(e) => set("test_author", e.target.value === "" ? null : e.target.value === "on")}
               >
-                <option value="">project default</option>
-                <option value="on">on</option>
-                <option value="off">off</option>
+                <option value="">Project default</option>
+                <option value="on">On</option>
+                <option value="off">Off</option>
               </select>
-            </label>
-            <label className="field">
-              <span>Risk tier (raise only)</span>
+            </Field>
+            <Field
+              label="Risk tier"
+              hint={
+                baseline.risk_reasons?.length
+                  ? `${baseline.risk_reasons.join("; ")} (planner ${baseline.planner_tier || "–"}, rules ${baseline.rule_tier || "–"})`
+                  : "Can only be raised."
+              }
+            >
               <select value={f.risk_tier} onChange={(e) => set("risk_tier", e.target.value)}>
-                {baseline.risk_tier === "" && <option value="">not set</option>}
+                {baseline.risk_tier === "" && <option value="">Not set</option>}
                 {raisableTiers(baseline.risk_tier).map((t) => (
                   <option key={t}>{t}</option>
                 ))}
               </select>
-            </label>
-            <label className="field check">
-              <input type="checkbox" checked={f.allow_protected} onChange={(e) => set("allow_protected", e.target.checked)} />
-              <span>Allow protected paths</span>
-            </label>
+            </Field>
           </div>
-          {baseline.risk_reasons?.length > 0 && (
-            <p className="muted small">
-              Tier reasons: {baseline.risk_reasons.join("; ")} (planner {baseline.planner_tier || "–"}, rules {baseline.rule_tier || "–"})
-            </p>
-          )}
-          <div className="field">
-            <span>Backend per role</span>
-            <div className="overrides">
+          <label className="flex items-center gap-2 text-[13px]">
+            <input type="checkbox" checked={f.allow_protected} onChange={(e) => set("allow_protected", e.target.checked)} />
+            Allow changes to protected paths
+          </label>
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-medium text-ink-muted">Backend per role</span>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 lg:grid-cols-3">
               {CARD_ROLES.map((role) => (
-                <label key={role} className="override">
-                  <span className="mono small">{role}</span>
+                <label key={role} className="flex items-center gap-2">
+                  <span className="w-24 shrink-0 truncate font-mono text-xs text-ink-muted">{role}</span>
                   <select
+                    className="h-7 py-0 text-[13px]"
                     value={f.backend_overrides[role] ?? ""}
                     onChange={(e) => set("backend_overrides", { ...f.backend_overrides, [role]: e.target.value })}
                   >
@@ -236,41 +224,71 @@ export function CardEditor({ card, allCards, compact }: { card: Card; allCards: 
               ))}
             </div>
           </div>
-        </>
+        </div>
       )}
 
-      <div className="row sticky-actions">
-        <button className="primary" type="submit" disabled={!dirty || save.isPending}>
-          {save.isPending ? "Saving…" : "Save"}
-        </button>
-        {dirty && (
-          <button type="button" className="ghost" onClick={() => setF(toForm(baseline))}>
-            Discard
-          </button>
+      <div className="sticky bottom-0 -mx-1 flex items-center justify-end gap-2 border-t border-line bg-surface/95 px-1 py-3 backdrop-blur">
+        {dirty && <span className="mr-auto text-xs text-ink-muted">Unsaved changes</span>}
+        {(dirty || onDone) && (
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setF(toForm(baseline));
+              onDone?.();
+            }}
+          >
+            {dirty ? "Discard" : "Cancel"}
+          </Button>
         )}
+        <Button variant="primary" type="submit" disabled={!dirty || save.isPending}>
+          {save.isPending ? "Saving…" : "Save changes"}
+        </Button>
       </div>
     </form>
   );
 }
 
-/** The Given / When / Then inputs of one acceptance criterion. Shared with NewCardDialog. */
-export function ACLines({
-  ac,
-  disabled,
-  onChange,
-}: {
-  ac: Pick<ACInput, "given" | "when" | "then">;
-  disabled?: boolean;
-  onChange: (k: "given" | "when" | "then", v: string) => void;
-}) {
+type EditableAC = ACInput & { locked?: boolean };
+
+/** Acceptance criteria as Given / When / Then rows. Shared with NewCardDialog. */
+export function ACEditor<T extends EditableAC>({ acs, onChange }: { acs: T[]; onChange: (acs: T[]) => void }) {
   return (
-    <>
-      {(["given", "when", "then"] as const).map((k) => (
-        <label key={k} className="ac-line">
-          <span>{k[0].toUpperCase() + k.slice(1)}</span>
-          <input value={ac[k]} disabled={disabled} onChange={(e) => onChange(k, e.target.value)} />
-        </label>
-      ))}
-    </>
+    <div className="flex flex-col gap-1.5">
+      <span className="text-xs font-medium text-ink-muted">Acceptance criteria</span>
+      <ol className="flex flex-col gap-2">
+        {acs.map((ac, i) => {
+          const upd = (k: "given" | "when" | "then", v: string) => onChange(acs.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
+          return (
+            <li key={ac.key || `new-${i}`} className={cx("rounded-lg border border-line bg-canvas p-2.5", ac.locked && "opacity-80")}>
+              <div className="mb-1.5 flex items-center gap-2">
+                <span className="font-mono text-[11px] font-medium text-ink-faint">{ac.key || `AC ${i + 1}`}</span>
+                {ac.locked && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted" title="Locked by the Test Author's contract tests">
+                    <IconLock size={12} /> locked
+                  </span>
+                )}
+                <span className="flex-1" />
+                {!ac.locked && acs.length > 0 && (
+                  <IconButton label="Remove criterion" className="size-6" onClick={() => onChange(acs.filter((_, j) => j !== i))}>
+                    <IconX size={12} />
+                  </IconButton>
+                )}
+              </div>
+              <div className="grid grid-cols-[3.25rem_1fr] items-center gap-x-2 gap-y-1.5">
+                {(["given", "when", "then"] as const).map((k) => (
+                  <label key={k} className="contents">
+                    <span className="text-right text-xs font-medium text-ink-muted capitalize">{k}</span>
+                    <input className="h-8 py-0" value={ac[k]} disabled={ac.locked} onChange={(e) => upd(k, e.target.value)} />
+                  </label>
+                ))}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+      <Button variant="ghost" className="self-start" onClick={() => onChange([...acs, { given: "", when: "", then: "" } as T])}>
+        <IconPlus size={14} /> Add criterion
+      </Button>
+    </div>
   );
 }

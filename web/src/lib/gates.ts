@@ -106,3 +106,55 @@ export const GATE_LABEL: Record<GateKind, string> = {
   escalation: "Escalation",
   setup_approval: "Setup approval",
 };
+
+/**
+ * A one-line headline for a gate summary. Summaries can carry a whole CI log
+ * tail ("E2E tests failed: ... # throw err ..."); the list shows only the part
+ * before the first log fragment.
+ */
+export function gateHeadline(summary: string, max = 140): string {
+  const first = summary.split(/\n|\s(?:\.\.\.|#)\s/)[0].trim().replace(/[:\s]+$/, "");
+  return first.length > max ? `${first.slice(0, max - 1).trimEnd()}…` : first;
+}
+
+/**
+ * True when a payload string only restates the gate summary, so it need not be shown again.
+ * Short values (tiers, paths, ids) are kept unless they are the whole summary or headline:
+ * matching them as substrings would hide real facts that happen to appear in the prose.
+ */
+export function repeatsSummary(value: string, summary: string): boolean {
+  const v = value.trim();
+  const s = summary.trim();
+  if (!v || !s) return false;
+  const headline = gateHeadline(s, Infinity);
+  if (v === s || v === headline) return true;
+  const LONG = 24;
+  return v.length >= LONG && (s.includes(v) || (headline.length >= LONG && v.includes(headline)));
+}
+
+/** True when the summary holds more than its headline (shown as details). */
+export function gateHasDetail(summary: string): boolean {
+  return gateHeadline(summary, Infinity) !== summary.trim();
+}
+
+/**
+ * The most telling error line in a summary's log tail, e.g.
+ * "Cannot find module 'playwright'". Empty when there is none.
+ */
+export function gateCause(summary: string): string {
+  const m = summary.match(/\b(?:[A-Z][A-Za-z]*)?Error:\s*([^#\n]+?)(?=\s+#|\s+\.\.\.|\n|$)/);
+  return m ? m[1].trim() : "";
+}
+
+/** A log tail flattened into " # " separated fragments, back on separate lines. */
+export function gateDetail(summary: string): string {
+  return summary.replace(/\s+#\s+/g, "\n").replace(/\s+\.\.\.\s+/g, "\n…\n");
+}
+
+/** Headline plus the telling error line, e.g. "E2E tests failed: Cannot find module 'playwright'". */
+export function gateReason(summary: string, max = 140): string {
+  const cause = gateCause(summary);
+  const head = gateHeadline(summary, Infinity);
+  const s = cause && !head.includes(cause) ? `${head}: ${cause}` : head;
+  return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
+}

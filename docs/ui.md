@@ -1,0 +1,37 @@
+# UI
+
+The board is the home screen; everything else opens from a card. Built in React with Vite, Tailwind CSS (v4, tokens in `web/src/styles.css`), TanStack Query and dnd-kit. Shared primitives (buttons, badges, panels, tabs, menus) live in `web/src/components/ui.tsx`; icons are inline SVGs in `web/src/components/icons.tsx`.
+
+## Layout
+
+A left sidebar holds everything that is not the page itself:
+
+- **Project switcher** at the top (one instance holds several projects; the backend limits are shared across them), with "New project" in its menu.
+- **Project pages:** Board, Needs you (with a red count when gates are open), Ideas, Metrics, Project setup.
+- **Factory:** Agents and settings. Pages outside a project keep the last project's navigation.
+- **Footer:** each backend's state and running count, the desktop-alerts switch, and the live-update status.
+
+A banner under the page shows when the project is cloning, onboarding or in error.
+
+## Screens
+
+| Screen | What it shows | Main actions |
+| --- | --- | --- |
+| Board | The 8 columns. Empty columns fold to narrow rails (still drop targets). Needs you is pinned to the right edge so it is never scrolled off. Card chips show key, tier, title, what is happening now (the running role and backend, or the gate and its reason for Needs you cards), and badges for blocked, held, spec check, draft, merged and labels | Drag cards, filter by tier or label, toggle a column's auto/manual mode, `n` new card |
+| Card drawer | Header with key, tier, preview link and an actions menu (edit, retry stage, cancel run, unlock tests, delete); a pipeline stepper; a "Needs you" callout with a Decide button when a gate is open. Tabs: Overview (current run, description, acceptance criteria, details), Thread, Plan, Changes (diff), Checks (review, CI, Playwright and smoke), Runs (runs, live log, card history) | Edit card, answer questions, cancel a run, retry a stage |
+| Needs you inbox | A queue of open gates, oldest first: kind, card key and title, and a one-line reason (headline plus the telling error line; the full log is folded). The detail shows the decision bar (note and buttons) above the evidence for that gate | Approve, reject with a note, hand a hint back (`j/k`, `a`) |
+| Ideas | A chat with the Ticket Writer, with example prompts when empty; draft cards appear in a side panel as they are written | Edit drafts, send to To do |
+| Project setup | Repository facts, baseline CI result and log, hooks found, editable setup files, onboarding scan results | Save, run baseline again, approve setup |
+| Agents and settings | A card per backend (state, version, running, sign-in buttons), the sign-in terminal, the tier table (model and effort per backend), concurrency limits, server facts | Open terminal, run check, save settings |
+| Metrics | This week's headline numbers with change vs last week and a 12-week sparkline, the per-week table, and runs per role and backend | — |
+
+Design notes:
+
+- Light and dark follow the system (`prefers-color-scheme`); colours are semantic tokens (`bg-surface`, `text-ink-muted`, `border-line`, ...).
+- Dragging a card shows where it can go: columns that accept it open up and say what dropping does (e.g. "Send back to To do"); the rest fold and dim, and the card carries a label naming the target or why it is refused. The board refuses illegal moves locally (lib/moves.ts mirrors the server's rules); the server stays the authority.
+- A card dragged from To do to Ready stays in To do on the server until the Spec Checker passes. The board draws it in Ready right away, dashed and not draggable, marked "Spec check queued" or "Checking spec…" (`boardColumn` in lib/moves.ts). If the check raises questions it moves to Needs you; if it fails it returns to To do.
+- Live updates come from one SSE stream; the board never polls.
+- Run logs render the stream as readable steps (tool calls folded, text shown), not raw JSON.
+- Gate summaries can carry a CI log tail; the UI shows `gateReason` (headline plus error line) and folds the rest.
+- Keyboard: `n` new card, `j/k` move between cards, `a` approve in the inbox.
+- Browser notifications (opt-in) when a card enters Needs you. See [Metrics](metrics.md) for what the Metrics page measures.

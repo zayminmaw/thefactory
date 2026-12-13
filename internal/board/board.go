@@ -1,5 +1,5 @@
 // Package board holds the column model and the rules for human moves
-// (SPEC.md › Board and card lifecycle). It is pure: no I/O.
+// (docs/board.md). It is pure: no I/O.
 package board
 
 import (

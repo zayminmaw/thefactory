@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyMove, isBlocked, positionAt, raisableTiers } from "./moves";
+import { classifyMove, isBlocked, positionAt, raisableTiers, boardColumn, isSpecPending } from "./moves";
 
 const card = (column: string, extra: Record<string, unknown> = {}) =>
   ({ column, held_for: "", is_draft: false, ...extra }) as Parameters<typeof classifyMove>[0];
@@ -50,5 +50,17 @@ describe("raisableTiers", () => {
   it("never offers a lower tier", () => {
     expect(raisableTiers("")).toEqual(["low", "medium", "high"]);
     expect(raisableTiers("medium")).toEqual(["medium", "high"]);
+  });
+});
+
+describe("boardColumn", () => {
+  it("draws a card waiting on its spec check in Ready", () => {
+    expect(boardColumn({ column: "todo", spec_requested: true })).toBe("ready");
+    expect(isSpecPending({ column: "todo", spec_requested: true })).toBe(true);
+  });
+  it("leaves every other card in its own column", () => {
+    expect(boardColumn({ column: "todo", spec_requested: false })).toBe("todo");
+    expect(boardColumn({ column: "needs_you", spec_requested: true })).toBe("needs_you");
+    expect(isSpecPending({ column: "ready", spec_requested: true })).toBe(false);
   });
 });

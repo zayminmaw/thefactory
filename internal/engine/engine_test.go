@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -269,12 +270,26 @@ func TestSpecQuestionsAndProtectedPaths(t *testing.T) {
 	if !strings.Contains(g2.Summary, "protected paths") {
 		t.Fatalf("want protected-path escalation, got %s", g2.Summary)
 	}
-	// Moving the card back to To do by hand closes the gate.
+	// Moving the card back to To do by hand closes the gate, and says so on the
+	// bus so open boards drop it from Needs you.
+	events, stop := h.e.Bus.Subscribe()
+	defer stop()
 	if _, err := h.e.MoveCard(h.ctx, c.ID, board.ToDo, nil); err != nil {
 		t.Fatal(err)
 	}
 	if g3, _ := h.e.Store.GetGate(h.ctx, g2.ID); g3.Status != "rejected" {
 		t.Fatalf("gate %s", g3.Status)
+	}
+	want := fmt.Sprintf(`"id":%d,`, g2.ID)
+	timeout := time.After(5 * time.Second)
+	for published := false; !published; {
+		select {
+		case msg := <-events:
+			s := string(msg)
+			published = strings.Contains(s, `"type":"gate.updated"`) && strings.Contains(s, want) && strings.Contains(s, `"status":"rejected"`)
+		case <-timeout:
+			t.Fatal("no gate.updated event for the closed gate")
+		}
 	}
 }
 

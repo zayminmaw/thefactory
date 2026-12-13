@@ -9,7 +9,7 @@ To do → Ready → Planning → Building → Review → Verifying → Done
                      ↘ Needs you: questions, plan and push approvals, escalations ↙
 ```
 
-The design is in [SPEC.md](SPEC.md).
+The design is in [docs/](docs/README.md).
 
 ## Quick start
 

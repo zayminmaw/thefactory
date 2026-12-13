@@ -73,11 +73,12 @@ export function SignInTerminal({ cmd, onExit }: { cmd: TerminalCmd; onExit?: () 
   }, [cmd]);
 
   return (
-    <div className="terminal-wrap">
-      <div className="terminal-status muted">
+    <div className="overflow-hidden rounded-b-xl bg-[#0c0c0e]">
+      <div className="flex items-center gap-2 border-b border-white/10 px-3 py-1.5 font-mono text-[11px] text-zinc-400">
+        <span className={state === "open" ? "text-emerald-400" : state === "closed" ? "text-rose-400" : "text-amber-400"}>●</span>
         {cmd} · {state}
       </div>
-      <div className="terminal" ref={host} />
+      <div className="terminal h-[22rem]" ref={host} />
     </div>
   );
 }

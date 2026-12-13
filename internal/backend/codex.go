@@ -47,6 +47,9 @@ func (c *Codex) Args(spec RunSpec, schemaPath, lastMsgPath string) []string {
 	if spec.Model != "" {
 		args = append(args, "-m", spec.Model)
 	}
+	if spec.Effort != "" {
+		args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", spec.Effort))
+	}
 	if schemaPath != "" {
 		args = append(args, "--output-schema", schemaPath)
 	}

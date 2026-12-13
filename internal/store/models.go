@@ -94,7 +94,7 @@ const (
 )
 
 // GatesProject reports whether an unfinished card of this kind holds back
-// every other card in its project (SPEC.md › Setup flows).
+// every other card in its project (docs/setup.md).
 func GatesProject(kind string) bool { return kind == KindInitializer || kind == KindBaseline }
 
 const cardCols = `id, project_id, key, title, description, type, priority, labels_json, column_name, position,

@@ -22,6 +22,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"thefactory/internal/bus"
+	"thefactory/internal/config"
 	"thefactory/internal/engine"
 	"thefactory/internal/sandbox"
 	"thefactory/internal/store"
@@ -591,7 +592,8 @@ func errString(err error) string {
 
 func (s *Server) settingsView() map[string]any {
 	st := s.E.Settings
-	return map[string]any{"port": st.Port, "concurrency": st.Concurrency, "models": st.Models, "retention": st.Retention,
+	return map[string]any{"port": st.Port, "concurrency": st.Concurrency, "models": st.Models, "efforts": st.Efforts,
+		"tiers": config.ModelTiers, "effort_levels": config.EffortLevels, "retention": st.Retention,
 		"preview_ports": st.PreviewPorts, "stall_minutes": st.StallMinutes, "docker_socket": st.DockerSocket, "exposed": st.Network.Exposed}
 }
 

@@ -1,11 +1,11 @@
 import { createBrowserRouter, Navigate, Outlet } from "react-router";
 import { useProjectId } from "./hooks";
 import { useProjects } from "./api/queries";
-import { Header } from "./components/Header";
+import { Sidebar } from "./components/Sidebar";
 import { ProjectBanner } from "./components/ProjectBanner";
 import { useLiveStream } from "./live/stream";
 import { Board } from "./pages/Board";
-import { Home } from "./pages/Home";
+import { Home, lastProject } from "./pages/Home";
 import { Ideas } from "./pages/Ideas";
 import { Inbox } from "./pages/Inbox";
 import { MetricsPage } from "./pages/Metrics";
@@ -13,13 +13,20 @@ import { SetupPage } from "./pages/Setup";
 
 function Shell() {
   const stream = useLiveStream();
+  const routePid = useProjectId();
+  const projects = useProjects();
+  // Pages outside a project (Agents) keep the last project's navigation.
+  const last = lastProject();
+  const pid = routePid ?? (projects.data?.some((p) => p.id === last) ? last : undefined);
   return (
-    <div className="app">
-      <Header stream={stream} />
-      <ProjectBanner />
-      <main className="main">
-        <Outlet />
-      </main>
+    <div className="flex h-full">
+      <Sidebar pid={pid} stream={stream} />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <ProjectBanner />
+        <main className="min-h-0 flex-1 overflow-auto scrollbar-thin">
+          <Outlet />
+        </main>
+      </div>
     </div>
   );
 }
@@ -40,7 +47,7 @@ export const router = createBrowserRouter([
       // The sign-in terminal (xterm.js) is only needed here, so it loads on demand.
       {
         path: "agents",
-        hydrateFallbackElement: <p className="muted">Loading…</p>,
+        hydrateFallbackElement: <p className="p-8 text-ink-muted">Loading…</p>,
         lazy: async () => ({ Component: (await import("./pages/Agents")).Agents }),
       },
       {

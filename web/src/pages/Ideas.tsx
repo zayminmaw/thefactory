@@ -4,8 +4,9 @@ import { api, unwrap } from "../api/client";
 import { qk, useCards, useIdea } from "../api/queries";
 import type { Card } from "../api/types";
 import { Spinner } from "../components/Badges";
+import { IconArrowRight, IconSend, IconSpark } from "../components/icons";
+import { Badge, Button, cx, EmptyNote, ErrorNote } from "../components/ui";
 import { CardEditor } from "../components/CardEditor";
-import { ErrorNote } from "../components/Evidence";
 import { Markdown } from "../components/Markdown";
 import { useToast } from "../components/Toast";
 import { useProjectId } from "../hooks";
@@ -49,71 +50,136 @@ export function Ideas() {
   const drafts = (idea.data?.drafts ?? []).map((d) => byId.get(d.id) ?? d);
   const busy = idea.data?.busy || send.isPending;
 
+  const pending = drafts.filter((d) => d.is_draft).length;
+  const submit = () => message.trim() && !busy && send.mutate(message.trim());
+
   return (
-    <div className="ideas">
-      <section className="chat">
-        <header className="row">
-          <h2>New idea</h2>
-          <span className="grow" />
+    <div className="flex h-full min-h-0">
+      <section className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line bg-surface px-6">
+          <IconSpark className="text-accent" />
+          <div className="flex-1">
+            <h1 className="text-[15px] font-semibold">Ideas</h1>
+            <p className="text-xs text-ink-muted">The Ticket Writer turns a rough idea into draft cards.</p>
+          </div>
           {sessionId && (
-            <button
-              className="small ghost"
+            <Button
+              variant="ghost"
               onClick={() => {
                 localStorage.removeItem(sessionKey(pid));
                 setSessionId(undefined);
               }}
             >
-              Start over
-            </button>
+              New conversation
+            </Button>
           )}
         </header>
-        <p className="muted small">
-          Describe what you want. The Ticket Writer asks about goals, users and must-haves, then writes draft cards beside the chat.
-        </p>
-        {idea.error && <ErrorNote error={idea.error} />}
-        <ol className="chat-log">
-          {messages.map((m, i) => (
-            <li key={i} className={`chat-msg chat-${m.role}`}>
-              <div className="muted small">{m.role === "human" ? "You" : m.role === "system" ? "System" : "Ticket Writer"}</div>
-              <Markdown source={m.text} />
-            </li>
-          ))}
-          {busy && (
-            <li className="chat-msg chat-assistant muted">
-              <Spinner label="thinking" /> The Ticket Writer is writing…
-            </li>
-          )}
-          <div ref={end} />
-        </ol>
+
+        <div className="flex-1 overflow-y-auto scrollbar-thin">
+          <div className="mx-auto flex max-w-2xl flex-col gap-4 px-6 py-6">
+            {idea.error && <ErrorNote error={idea.error} />}
+            {messages.length === 0 && !busy && (
+              <div className="flex flex-col items-center py-10 text-center">
+                <span className="mb-4 flex size-11 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                  <IconSpark size={20} />
+                </span>
+                <h2 className="text-base font-semibold">What do you want to build?</h2>
+                <p className="mt-1.5 max-w-md text-[13px] text-ink-muted">
+                  Describe it in a sentence or two. The Ticket Writer asks about goals, users and must-haves, then writes draft cards on
+                  the right for you to review.
+                </p>
+                <div className="mt-6 flex flex-wrap justify-center gap-2">
+                  {[
+                    "Add sign-in with email links",
+                    "Let users export their data as CSV",
+                    "A settings page for notification preferences",
+                  ].map((ex) => (
+                    <button
+                      key={ex}
+                      type="button"
+                      onClick={() => setMessage(ex)}
+                      className="cursor-pointer rounded-full border border-line bg-surface px-3 py-1.5 text-[13px] text-ink-muted shadow-card transition-colors hover:border-accent-line hover:text-ink"
+                    >
+                      {ex}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <ol className="flex flex-col gap-4">
+              {messages.map((m, i) => (
+                <li key={i} className={cx("flex", m.role === "human" ? "justify-end" : "justify-start")}>
+                  <div
+                    className={cx(
+                      "max-w-[85%] rounded-2xl px-4 py-2.5",
+                      m.role === "human"
+                        ? "rounded-br-md bg-accent text-accent-ink [&_.markdown]:text-accent-ink"
+                        : m.role === "system"
+                          ? "border border-line bg-canvas text-ink-muted"
+                          : "rounded-bl-md border border-line bg-surface shadow-card",
+                    )}
+                  >
+                    {m.role !== "human" && (
+                      <div className="mb-1 text-[11px] font-semibold text-ink-faint">{m.role === "system" ? "System" : "Ticket Writer"}</div>
+                    )}
+                    <Markdown source={m.text} />
+                  </div>
+                </li>
+              ))}
+              {busy && (
+                <li className="flex items-center gap-2 text-[13px] text-ink-muted">
+                  <Spinner label="thinking" /> The Ticket Writer is writing…
+                </li>
+              )}
+              <div ref={end} />
+            </ol>
+          </div>
+        </div>
+
         <form
-          className="reply"
+          className="border-t border-line bg-surface px-6 py-4"
           onSubmit={(e) => {
             e.preventDefault();
-            if (message.trim() && !busy) send.mutate(message.trim());
+            submit();
           }}
         >
-          <textarea
-            rows={3}
-            autoFocus
-            placeholder="Your idea…  (Ctrl/Cmd+Enter to send)"
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && message.trim() && !busy) send.mutate(message.trim());
-            }}
-          />
-          <button className="primary" type="submit" disabled={!message.trim() || busy}>
-            Send
-          </button>
+          <div className="mx-auto flex max-w-2xl items-end gap-2 rounded-xl border border-line bg-canvas p-2 focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/15">
+            <textarea
+              rows={2}
+              autoFocus
+              className="min-h-0 resize-none border-0 bg-transparent shadow-none focus:ring-0"
+              placeholder={messages.length ? "Reply…" : "Describe your idea…"}
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+            />
+            <Button variant="primary" size="md" type="submit" disabled={!message.trim() || busy} title="Send (⌘↵)">
+              <IconSend size={14} /> Send
+            </Button>
+          </div>
+          <p className="mx-auto mt-1.5 max-w-2xl text-[11px] text-ink-faint">⌘↵ to send</p>
         </form>
       </section>
-      <section className="drafts">
-        <h3>Draft cards ({drafts.filter((d) => d.is_draft).length})</h3>
-        {drafts.length === 0 && <p className="muted">Drafts appear here as the Ticket Writer writes them.</p>}
-        {drafts.map((d) => (
-          <DraftCard key={d.id} card={d} allCards={cards.data ?? []} />
-        ))}
-      </section>
+
+      <aside className="flex w-[24rem] shrink-0 flex-col border-l border-line bg-surface">
+        <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-5">
+          <h2 className="flex-1 text-[13px] font-semibold">Draft cards</h2>
+          {pending > 0 && <Badge tone="accent">{pending} to review</Badge>}
+        </header>
+        <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4 scrollbar-thin">
+          {drafts.length === 0 && (
+            <EmptyNote>Drafts appear here as the Ticket Writer writes them.</EmptyNote>
+          )}
+          {drafts.map((d) => (
+            <DraftCard key={d.id} card={d} allCards={cards.data ?? []} />
+          ))}
+        </div>
+      </aside>
     </div>
   );
 }
@@ -130,39 +196,50 @@ function DraftCard({ card, allCards }: { card: Card; allCards: Card[] }) {
     },
   });
   return (
-    <article className={`draft-card${card.is_draft ? "" : " sent"}`}>
-      <div className="row">
-        <span className="mono muted">{card.key}</span>
-        <b className="grow">{card.title}</b>
-        {card.is_draft ? (
-          <>
-            <button className="small ghost" onClick={() => setEditing(!editing)}>
-              {editing ? "Close" : "Edit"}
-            </button>
-            <button className="small primary" onClick={() => promote.mutate()} disabled={promote.isPending}>
-              Send to To do
-            </button>
-          </>
-        ) : (
-          <span className="badge ok">in To do</span>
-        )}
+    <article className={cx("rounded-xl border bg-surface p-3.5 shadow-card", card.is_draft ? "border-line" : "border-ok/25 opacity-70")}>
+      <div className="flex items-start gap-2">
+        <span className="mt-0.5 font-mono text-[11px] text-ink-faint">{card.key}</span>
+        <b className="flex-1 text-[13px] leading-snug font-semibold">{card.title}</b>
       </div>
       {editing ? (
-        <CardEditor card={card} allCards={allCards} compact />
+        <div className="mt-3">
+          <CardEditor card={card} allCards={allCards} compact onDone={() => setEditing(false)} />
+        </div>
       ) : (
         <>
-          {card.description && <Markdown source={card.description} />}
+          {card.description && (
+            <div className="mt-2 line-clamp-4 text-[13px] text-ink-muted">
+              <Markdown source={card.description} />
+            </div>
+          )}
           {card.acceptance_criteria?.length > 0 && (
-            <ol className="ac-list small">
+            <ol className="mt-2 flex flex-col gap-1 text-xs text-ink-muted">
               {card.acceptance_criteria.map((a) => (
                 <li key={a.key}>
-                  <b>Given</b> {a.given} <b>when</b> {a.when} <b>then</b> {a.then}
+                  <span className="text-ink-faint">Given</span> {a.given}, <span className="text-ink-faint">when</span> {a.when},{" "}
+                  <span className="text-ink-faint">then</span> {a.then}
                 </li>
               ))}
             </ol>
           )}
         </>
       )}
+      <div className="mt-3 flex items-center justify-end gap-2 border-t border-line pt-3">
+        {card.is_draft ? (
+          <>
+            {!editing && (
+              <Button size="xs" variant="ghost" onClick={() => setEditing(true)}>
+                Edit
+              </Button>
+            )}
+            <Button size="xs" variant="primary" onClick={() => promote.mutate()} disabled={promote.isPending}>
+              Send to To do <IconArrowRight size={12} />
+            </Button>
+          </>
+        ) : (
+          <Badge tone="ok">In To do</Badge>
+        )}
+      </div>
     </article>
   );
 }

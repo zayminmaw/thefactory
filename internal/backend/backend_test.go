@@ -117,8 +117,8 @@ func TestClaudeRateLimitEvents(t *testing.T) {
 
 func TestClaudeArgs(t *testing.T) {
 	c := &Claude{}
-	a := strings.Join(c.Args(RunSpec{Skill: "factory-review", Prompt: "go", Model: "opus", Tools: ToolsReadOnly, BashAllow: []string{"pnpm test"}, OutputSchema: json.RawMessage(`{}`)}), " ")
-	for _, want := range []string{"-p /factory-review go", "--permission-prompts none", "--permission-mode dontAsk", "Bash(pnpm test:*)", "--json-schema {}", "--model opus", "--disallowedTools AskUserQuestion"} {
+	a := strings.Join(c.Args(RunSpec{Skill: "factory-review", Prompt: "go", Model: "opus", Effort: "high", Tools: ToolsReadOnly, BashAllow: []string{"pnpm test"}, OutputSchema: json.RawMessage(`{}`)}), " ")
+	for _, want := range []string{"-p /factory-review go", "--permission-prompts none", "--permission-mode dontAsk", "Bash(pnpm test:*)", "--json-schema {}", "--model opus", "--effort high", "--disallowedTools AskUserQuestion"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("missing %q in %s", want, a)
 		}
@@ -150,8 +150,8 @@ func TestCodexReplay(t *testing.T) {
 }
 
 func TestCodexArgsAndFailures(t *testing.T) {
-	a := strings.Join((&Codex{}).Args(RunSpec{Skill: "factory-review", Prompt: "go", Worktree: "/w", Tools: ToolsReadOnly}, "/s.json", ""), " ")
-	for _, want := range []string{"exec --json", "-C /w", "-s read-only", "--output-schema /s.json", "$factory-review", `approval_policy="never"`} {
+	a := strings.Join((&Codex{}).Args(RunSpec{Skill: "factory-review", Prompt: "go", Worktree: "/w", Tools: ToolsReadOnly, Effort: "xhigh"}, "/s.json", ""), " ")
+	for _, want := range []string{"exec --json", "-C /w", "-s read-only", "--output-schema /s.json", "$factory-review", `approval_policy="never"`, `-c model_reasoning_effort="xhigh"`} {
 		if !strings.Contains(a, want) {
 			t.Errorf("missing %q in %s", want, a)
 		}

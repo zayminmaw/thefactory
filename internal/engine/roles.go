@@ -42,26 +42,11 @@ var roles = map[string]roleDef{
 
 // roleConfig returns the factory.yaml settings for a role.
 func roleConfig(cfg config.Project, role string) config.Role {
-	r := cfg.Roles
-	switch role {
-	case RoleSpecChecker:
-		return r.SpecChecker
-	case RolePlanner, RoleOnboard:
-		return r.Planner
-	case RoleTestAuthor:
-		return r.TestAuthor
-	case RoleImplementer:
-		return r.Implementer
-	case RoleFixer:
-		return r.Fixer
-	case RoleReviewer:
-		return r.Reviewer
-	case RoleRelease:
-		return r.Release
-	case RoleLibrarian:
-		return r.Librarian
-	case RoleTicketWriter:
-		return r.TicketWriter
+	if role == RoleOnboard {
+		role = RolePlanner
+	}
+	if r, ok := cfg.Roles.ByName()[role]; ok {
+		return *r
 	}
 	return config.Role{Backend: "claude", Tier: "mid", MaxTurns: 50}
 }

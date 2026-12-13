@@ -1,4 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { IconAlert, IconCheck } from "./icons";
+import { cx } from "./ui";
 
 type Kind = "error" | "info" | "ok";
 interface ToastItem {
@@ -39,10 +41,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={push}>
       {children}
-      <div className="toasts" role="status" aria-live="polite">
+      <div className="pointer-events-none fixed right-5 bottom-5 z-[60] flex w-[22rem] flex-col gap-2" role="status" aria-live="polite">
         {items.map((t) => (
-          <div key={t.id} className={`toast toast-${t.kind}`} onClick={() => setItems((l) => l.filter((x) => x.id !== t.id))}>
-            {t.text}
+          <div
+            key={t.id}
+            onClick={() => setItems((l) => l.filter((x) => x.id !== t.id))}
+            className={cx(
+              "pointer-events-auto flex cursor-pointer items-start gap-2.5 rounded-lg border bg-raised px-3.5 py-2.5 text-[13px] text-ink shadow-pop animate-in",
+              t.kind === "error" ? "border-err/30" : "border-line",
+            )}
+          >
+            <span className={cx("mt-0.5 shrink-0", t.kind === "error" ? "text-err" : t.kind === "ok" ? "text-ok" : "text-info")}>
+              {t.kind === "error" ? <IconAlert /> : <IconCheck />}
+            </span>
+            <span className="min-w-0 break-words">{t.text}</span>
           </div>
         ))}
       </div>

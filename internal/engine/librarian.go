@@ -14,7 +14,7 @@ import (
 )
 
 // maybeLibrarian opens a Librarian card when a project has run enough or a
-// failure or finding keeps recurring (SPEC.md › How the Librarian learns).
+// failure or finding keeps recurring (docs/memory.md › How the Librarian learns).
 func (e *Engine) maybeLibrarian(ctx context.Context) {
 	projects, err := e.Store.ListProjects(ctx)
 	if err != nil {

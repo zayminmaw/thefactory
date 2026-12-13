@@ -941,7 +941,7 @@ export interface components {
         };
         GateDecision: {
             /**
-             * @description Refines approve or reject; see the Gates table in SPEC.md.
+             * @description Refines approve or reject; see the Gates table in docs/risk-and-gates.md.
              * @enum {string}
              */
             action?: "" | "take_over" | "overrule" | "close" | "request_changes" | "revise";
@@ -966,11 +966,23 @@ export interface components {
         };
         Settings: {
             port: number;
+            /** @description Model tiers roles name; models and efforts are keyed by these. */
+            tiers: string[];
+            /** @description backend -> effort values its CLI accepts. Backends missing here accept any value. */
+            effort_levels: {
+                [key: string]: string[];
+            };
             concurrency: {
                 per_backend: number;
                 build: number;
             };
             models: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** @description backend -> tier -> reasoning effort, one of the backend's effort_levels. Empty uses the CLI default. */
+            efforts?: {
                 [key: string]: {
                     [key: string]: string;
                 };
@@ -995,6 +1007,12 @@ export interface components {
                 build?: number;
             };
             models?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** @description backend -> tier -> reasoning effort, one of the backend's effort_levels. Empty uses the CLI default. */
+            efforts?: {
                 [key: string]: {
                     [key: string]: string;
                 };

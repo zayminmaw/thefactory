@@ -1,5 +1,5 @@
 // Package ci runs a project's own lint, typecheck, test and build commands
-// from factory.yaml inside a worktree (SPEC.md › Local CI).
+// from factory.yaml inside a worktree (docs/verification.md › Local CI).
 package ci
 
 import (

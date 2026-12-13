@@ -120,6 +120,7 @@ type SettingsPatch struct {
 		Build      int `json:"build"`
 	} `json:"concurrency"`
 	Models       map[string]map[string]string `json:"models"`
+	Efforts      map[string]map[string]string `json:"efforts"`
 	StallMinutes *int                         `json:"stall_minutes"`
 }
 
@@ -133,18 +134,21 @@ func (e *Engine) PatchSettings(p SettingsPatch) (config.Settings, error) {
 		}
 		s.Concurrency.PerBackend, s.Concurrency.Build = p.Concurrency.PerBackend, p.Concurrency.Build
 	}
-	if p.Models != nil {
-		for b, tiers := range p.Models {
+	for _, grid := range []map[string]map[string]string{p.Models, p.Efforts} {
+		for b := range grid {
 			if _, ok := e.Backends[b]; !ok {
 				return s, invalid("unknown backend %s", b)
 			}
-			for t := range tiers {
-				if t != "small" && t != "mid" && t != "strong" {
-					return s, invalid("unknown tier %s", t)
-				}
-			}
 		}
+	}
+	if p.Models != nil {
 		s.Models = p.Models
+	}
+	if p.Efforts != nil {
+		s.Efforts = p.Efforts
+	}
+	if err := s.Validate(); err != nil {
+		return e.Settings, invalid("%s", err)
 	}
 	if p.StallMinutes != nil {
 		if *p.StallMinutes < 1 {
@@ -212,7 +216,7 @@ func ratio(a, b int) float64 {
 	return math.Round(float64(a)/float64(b)*1000) / 1000
 }
 
-// Metrics computes the SPEC's metrics per week for the last 12 weeks.
+// Metrics computes the metrics in docs/metrics.md per week for the last 12 weeks.
 func (e *Engine) Metrics(ctx context.Context, projectID int64) (*Metrics, error) {
 	since := time.Now().AddDate(0, 0, -84).UnixMilli()
 	cards, err := e.Store.ListCards(ctx, projectID)

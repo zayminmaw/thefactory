@@ -1,23 +1,17 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, artifactFileUrl, errorMessage, unwrap } from "../api/client";
+import { api, artifactFileUrl, unwrap } from "../api/client";
 import { qk, useArtifact, useArtifacts, useDecideGate, useDiff, useThread } from "../api/queries";
 import type { Artifact, Card, Gate } from "../api/types";
 import { artifactsOfKind, latestArtifact, parseReview, parseSmoke } from "../lib/artifacts";
 import { dateTime, timeAgo } from "../lib/format";
 import { DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
+import { IconExternal, IconSend } from "./icons";
 import { useToast } from "./Toast";
+import { Badge, Button, buttonClass, Chevron, cx, EmptyNote, ErrorNote, Loading, type Tone } from "./ui";
 
 // Evidence panels shared by the card drawer and the Needs you inbox.
-
-export function Loading({ what }: { what?: string }) {
-  return <p className="muted">Loading{what ? ` ${what}` : ""}…</p>;
-}
-
-export function ErrorNote({ error }: { error: unknown }) {
-  return <p className="error-text">{errorMessage(error)}</p>;
-}
 
 export function PlanPanel({ cardId, gate }: { cardId: number; gate?: Gate }) {
   const arts = useArtifacts(cardId);
@@ -44,34 +38,36 @@ export function PlanPanel({ cardId, gate }: { cardId: number; gate?: Gate }) {
 
   if (arts.isPending) return <Loading what="plan" />;
   if (arts.error) return <ErrorNote error={arts.error} />;
-  if (!plan) return <p className="muted">No plan yet.</p>;
+  if (!plan) return <EmptyNote>No plan yet. The Planner writes one when the card reaches Planning.</EmptyNote>;
   if (content.isPending) return <Loading what="plan" />;
   if (content.error) return <ErrorNote error={content.error} />;
   const md = content.data.content;
 
   return (
-    <div className="plan">
-      <div className="panel-meta muted">
-        {plan.name} · {timeAgo(plan.created_at)}
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-2 text-xs text-ink-faint">
+        <span className="flex-1">
+          {plan.name} · {timeAgo(plan.created_at)}
+        </span>
         {editable && draft === null && (
-          <button className="small" onClick={() => setDraft(md)}>
+          <Button size="xs" onClick={() => setDraft(md)}>
             Edit plan
-          </button>
+          </Button>
         )}
       </div>
       {draft !== null ? (
-        <div className="stack">
-          <textarea className="mono tall" value={draft} onChange={(e) => setDraft(e.target.value)} />
-          <div className="row">
-            <button className="primary" disabled={save.isPending} onClick={() => save.mutate(true)}>
+        <div className="flex flex-col gap-3">
+          <textarea className="min-h-96 font-mono text-[12px]" value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <div className="flex gap-2">
+            <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(true)}>
               Save and approve
-            </button>
-            <button disabled={save.isPending} onClick={() => save.mutate(false)}>
+            </Button>
+            <Button disabled={save.isPending} onClick={() => save.mutate(false)}>
               Save
-            </button>
-            <button className="ghost" onClick={() => setDraft(null)}>
+            </Button>
+            <Button variant="ghost" onClick={() => setDraft(null)}>
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       ) : (
@@ -92,12 +88,22 @@ function ArtifactText({ artifact, open }: { artifact: Artifact; open: boolean })
   const [show, setShow] = useState(open);
   const c = useArtifact(show ? artifact.id : undefined);
   return (
-    <div className="artifact">
-      <button className="fold" onClick={() => setShow(!show)} aria-expanded={show}>
-        <span className="caret">{show ? "▾" : "▸"}</span>
-        {artifact.name || artifact.kind} <span className="muted">· {dateTime(artifact.created_at)}</span>
+    <div className="overflow-hidden rounded-lg border border-line">
+      <button
+        type="button"
+        className="flex w-full cursor-pointer items-center gap-2 bg-canvas px-3 py-2 text-left text-[13px] hover:bg-subtle"
+        onClick={() => setShow(!show)}
+        aria-expanded={show}
+      >
+        <Chevron open={show} />
+        <span className="flex-1 font-medium">{artifact.name || artifact.kind}</span>
+        <span className="text-xs text-ink-faint">{dateTime(artifact.created_at)}</span>
       </button>
-      {show && (c.isPending ? <Loading /> : c.error ? <ErrorNote error={c.error} /> : <pre className="log">{c.data.content || "(empty)"}</pre>)}
+      {show && (
+        <div className="border-t border-line p-2">
+          {c.isPending ? <Loading /> : c.error ? <ErrorNote error={c.error} /> : <pre className="log border-0">{c.data.content || "(empty)"}</pre>}
+        </div>
+      )}
     </div>
   );
 }
@@ -107,9 +113,9 @@ export function CiPanel({ cardId }: { cardId: number }) {
   if (arts.isPending) return <Loading what="CI logs" />;
   if (arts.error) return <ErrorNote error={arts.error} />;
   const logs = artifactsOfKind(arts.data, "ci_log");
-  if (!logs.length) return <p className="muted">No CI runs yet.</p>;
+  if (!logs.length) return <EmptyNote>No CI runs yet.</EmptyNote>;
   return (
-    <div className="stack">
+    <div className="flex flex-col gap-2">
       {logs.map((a, i) => (
         <ArtifactText key={a.id} artifact={a} open={i === 0} />
       ))}
@@ -123,57 +129,58 @@ export function ReviewPanel({ cardId }: { cardId: number }) {
   const c = useArtifact(rev?.id);
   if (arts.isPending) return <Loading what="review" />;
   if (arts.error) return <ErrorNote error={arts.error} />;
-  if (!rev) return <p className="muted">No review yet.</p>;
+  if (!rev) return <EmptyNote>No review yet.</EmptyNote>;
   if (c.isPending) return <Loading what="review" />;
   if (c.error) return <ErrorNote error={c.error} />;
   const v = parseReview(c.data.content);
   if (!v) return <pre className="log">{c.data.content}</pre>;
   return (
-    <div className="review stack">
-      <div className="row">
-        <span className={`verdict verdict-${v.verdict}`}>{v.verdict || "no verdict"}</span>
-        <span className="muted">{timeAgo(rev.created_at)}</span>
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center gap-2">
+        <Badge tone={v.verdict === "pass" ? "ok" : v.verdict === "fail" ? "err" : "neutral"} className="h-6 px-2.5 text-xs uppercase">
+          {v.verdict || "no verdict"}
+        </Badge>
+        <span className="text-xs text-ink-faint">{timeAgo(rev.created_at)}</span>
       </div>
       {v.summary && <Markdown source={v.summary} />}
       {v.findings.length > 0 && (
-        <>
-          <h4>Findings</h4>
-          <ul className="findings">
-            {v.findings.map((f, i) => (
-              <li key={i} className={`sev-${f.severity}`}>
-                <span className={`badge sev sev-${f.severity}`}>{f.severity}</span> <b>{f.title}</b>
-                <div className="mono muted small">
-                  {f.file}
-                  {f.line ? `:${f.line}` : ""}
-                  {f.ac ? ` · ${f.ac}` : ""}
-                </div>
-                {f.detail && <div className="finding-detail">{f.detail}</div>}
-              </li>
-            ))}
-          </ul>
-        </>
+        <ul className="flex flex-col divide-y divide-line rounded-lg border border-line">
+          {v.findings.map((f, i) => (
+            <li key={i} className="flex flex-col gap-1 px-3.5 py-3">
+              <div className="flex items-center gap-2">
+                <Badge tone={SEVERITY_TONE[f.severity] ?? "neutral"}>{f.severity}</Badge>
+                <b className="text-[13px] font-semibold">{f.title}</b>
+              </div>
+              <div className="font-mono text-[11px] text-ink-faint">
+                {f.file}
+                {f.line ? `:${f.line}` : ""}
+                {f.ac ? ` · ${f.ac}` : ""}
+              </div>
+              {f.detail && <div className="text-[13px] text-ink-muted">{f.detail}</div>}
+            </li>
+          ))}
+        </ul>
       )}
       {v.ac_results.length > 0 && (
-        <>
-          <h4>Acceptance criteria</h4>
-          <table className="table">
-            <tbody>
-              {v.ac_results.map((r) => (
-                <tr key={r.ac}>
-                  <td className="mono">{r.ac}</td>
-                  <td>
-                    <span className={`badge ac-${r.status}`}>{r.status.replace("_", " ")}</span>
-                  </td>
-                  <td>{r.evidence}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </>
+        <table className="w-full overflow-hidden rounded-lg text-[13px] ring-1 ring-line">
+          <tbody className="divide-y divide-line">
+            {v.ac_results.map((r) => (
+              <tr key={r.ac}>
+                <td className="w-16 px-3 py-2 font-mono text-[11px] text-ink-faint">{r.ac}</td>
+                <td className="w-28 px-3 py-2">
+                  <Badge tone={r.status === "met" ? "ok" : r.status === "not_met" ? "err" : "warn"}>{r.status.replace("_", " ")}</Badge>
+                </td>
+                <td className="px-3 py-2 text-ink-muted">{r.evidence}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
     </div>
   );
 }
+
+const SEVERITY_TONE: Record<string, Tone> = { blocker: "err", major: "warn", minor: "info", nit: "neutral" };
 
 function ReportFiles({ artifact }: { artifact: Artifact }) {
   const c = useArtifact(artifact.id);
@@ -185,62 +192,57 @@ function ReportFiles({ artifact }: { artifact: Artifact }) {
     const s = parseSmoke(c.data.content);
     if (!s) return <pre className="log">{c.data.content}</pre>;
     return (
-      <div className="stack">
-        <div className={s.ok ? "ok-text" : "error-text"}>{s.ok ? "Smoke check passed" : "Smoke check failed"}</div>
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Path</th>
-              <th>Status</th>
-              <th>Console errors</th>
-              <th>Screenshot</th>
-            </tr>
-          </thead>
-          <tbody>
-            {s.pages.map((p) => (
-              <tr key={p.path}>
-                <td className="mono">{p.path}</td>
-                <td>{p.status || "–"}</td>
-                <td>
-                  {p.error && <div className="error-text">{p.error}</div>}
-                  {(p.console_errors ?? []).map((e, i) => (
-                    <div key={i} className="mono small">
+      <div className="flex flex-col gap-3">
+        <Badge tone={s.ok ? "ok" : "err"} className="self-start">
+          {s.ok ? "Smoke check passed" : "Smoke check failed"}
+        </Badge>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {s.pages.map((p) => {
+            const shot = p.screenshot && files.includes(p.screenshot) ? artifactFileUrl(artifact.id, p.screenshot) : null;
+            const errs = p.console_errors ?? [];
+            return (
+              <figure key={p.path} className="overflow-hidden rounded-lg border border-line bg-canvas">
+                {shot ? (
+                  <a href={shot} target="_blank" rel="noreferrer">
+                    <img className="aspect-video w-full border-b border-line object-cover object-top" src={shot} alt={`Screenshot of ${p.path}`} />
+                  </a>
+                ) : (
+                  <div className="flex aspect-video items-center justify-center border-b border-line text-xs text-ink-faint">No screenshot</div>
+                )}
+                <figcaption className="flex flex-col gap-1 px-3 py-2 text-[12px]">
+                  <div className="flex items-center gap-2">
+                    <span className="flex-1 truncate font-mono">{p.path}</span>
+                    <Badge tone={p.error || errs.length ? "err" : "ok"}>{p.status || "–"}</Badge>
+                  </div>
+                  {p.error && <div className="text-err">{p.error}</div>}
+                  {errs.map((e, i) => (
+                    <div key={i} className="font-mono text-[11px] text-err">
                       {e}
                     </div>
                   ))}
-                  {!p.error && !(p.console_errors ?? []).length && <span className="muted">none</span>}
-                </td>
-                <td>
-                  {p.screenshot && files.includes(p.screenshot) ? (
-                    <a href={artifactFileUrl(artifact.id, p.screenshot)} target="_blank" rel="noreferrer">
-                      <img className="thumb" src={artifactFileUrl(artifact.id, p.screenshot)} alt={`Screenshot of ${p.path}`} />
-                    </a>
-                  ) : (
-                    <span className="muted">–</span>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                </figcaption>
+              </figure>
+            );
+          })}
+        </div>
       </div>
     );
   }
   return (
-    <div className="stack">
+    <div className="flex flex-col gap-3">
       {html && (
-        <a className="button" href={artifactFileUrl(artifact.id, html)} target="_blank" rel="noreferrer">
-          Open HTML report
+        <a className={buttonClass("secondary", "sm", "self-start")} href={artifactFileUrl(artifact.id, html)} target="_blank" rel="noreferrer">
+          <IconExternal size={14} /> Open HTML report
         </a>
       )}
       {c.data.content && <pre className="log">{c.data.content}</pre>}
       {files.length > 0 && (
-        <details>
-          <summary>{files.length} files</summary>
-          <ul className="mono small">
+        <details className="text-[13px]">
+          <summary className="cursor-pointer text-ink-muted">{files.length} files</summary>
+          <ul className="mt-2 flex flex-col gap-0.5 font-mono text-xs">
             {files.map((f) => (
               <li key={f}>
-                <a href={artifactFileUrl(artifact.id, f)} target="_blank" rel="noreferrer">
+                <a className="text-accent hover:underline" href={artifactFileUrl(artifact.id, f)} target="_blank" rel="noreferrer">
                   {f}
                 </a>
               </li>
@@ -258,18 +260,22 @@ export function PlaywrightPanel({ cardId }: { cardId: number }) {
   if (arts.error) return <ErrorNote error={arts.error} />;
   const report = latestArtifact(arts.data, "playwright_report");
   const smoke = latestArtifact(arts.data, "smoke");
-  if (!report && !smoke) return <p className="muted">No Playwright report or smoke check yet.</p>;
+  if (!report && !smoke) return <EmptyNote>No Playwright report or smoke check yet.</EmptyNote>;
   return (
-    <div className="stack">
+    <div className="flex flex-col gap-5">
       {report && (
-        <section>
-          <h4>Playwright · {timeAgo(report.created_at)}</h4>
+        <section className="flex flex-col gap-2">
+          <h4 className="text-[13px] font-semibold">
+            Playwright <span className="font-normal text-ink-faint">· {timeAgo(report.created_at)}</span>
+          </h4>
           <ReportFiles artifact={report} />
         </section>
       )}
       {smoke && (
-        <section>
-          <h4>Smoke check · {timeAgo(smoke.created_at)}</h4>
+        <section className="flex flex-col gap-2">
+          <h4 className="text-[13px] font-semibold">
+            Smoke check <span className="font-normal text-ink-faint">· {timeAgo(smoke.created_at)}</span>
+          </h4>
           <ReportFiles artifact={smoke} />
         </section>
       )}
@@ -282,17 +288,20 @@ export function previewUrl(port: number): string {
 }
 
 export function PreviewPanel({ card }: { card: Card }) {
-  if (!(card.preview_port > 0)) return <p className="muted">No preview running for this card.</p>;
+  if (!(card.preview_port > 0)) return <EmptyNote>No preview running for this card.</EmptyNote>;
   const url = previewUrl(card.preview_port);
   return (
-    <p>
-      Preview:{" "}
-      <a href={url} target="_blank" rel="noreferrer" className="mono">
-        {url}
-      </a>
-    </p>
+    <a href={url} target="_blank" rel="noreferrer" className={buttonClass("secondary", "sm", "self-start font-mono")}>
+      <IconExternal size={14} /> {url}
+    </a>
   );
 }
+
+const AUTHOR_STYLE: Record<string, string> = {
+  question: "border-warn/30 bg-warn-soft",
+  answer: "border-line bg-surface",
+  note: "border-line bg-canvas",
+};
 
 export function ThreadPanel({ cardId, compact }: { cardId: number; compact?: boolean }) {
   const t = useThread(cardId);
@@ -307,19 +316,21 @@ export function ThreadPanel({ cardId, compact }: { cardId: number; compact?: boo
     },
   });
   return (
-    <div className="thread">
+    <div className="flex flex-col gap-4">
       {t.isPending ? (
         <Loading what="thread" />
       ) : t.error ? (
         <ErrorNote error={t.error} />
       ) : t.data.length === 0 ? (
-        <p className="muted">No messages.</p>
+        <EmptyNote>No messages. Agents ask questions here; you can leave notes for them too.</EmptyNote>
       ) : (
-        <ol className="messages">
+        <ol className="flex flex-col gap-2.5">
           {t.data.map((m) => (
-            <li key={m.id} className={`msg msg-${m.kind}`}>
-              <div className="msg-head">
-                <b>{m.author}</b> <span className="badge">{m.kind}</span> <span className="muted">{timeAgo(m.at)}</span>
+            <li key={m.id} className={cx("rounded-lg border px-3.5 py-2.5", AUTHOR_STYLE[m.kind] ?? "border-line")}>
+              <div className="mb-1 flex items-center gap-2 text-xs">
+                <b className="font-semibold text-ink">{m.author}</b>
+                <Badge tone={m.kind === "question" ? "warn" : "neutral"}>{m.kind}</Badge>
+                <span className="text-ink-faint">{timeAgo(m.at)}</span>
               </div>
               <Markdown source={m.body} />
             </li>
@@ -327,7 +338,7 @@ export function ThreadPanel({ cardId, compact }: { cardId: number; compact?: boo
         </ol>
       )}
       <form
-        className="reply"
+        className="flex flex-col overflow-hidden rounded-lg border border-line bg-surface focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/15"
         onSubmit={(e) => {
           e.preventDefault();
           if (body.trim()) post.mutate();
@@ -335,21 +346,28 @@ export function ThreadPanel({ cardId, compact }: { cardId: number; compact?: boo
       >
         <textarea
           rows={compact ? 2 : 3}
-          placeholder="Reply to the thread…"
+          className="rounded-none border-0 shadow-none focus:ring-0"
+          placeholder="Reply to the thread… (⌘↵ to send)"
           value={body}
           onChange={(e) => setBody(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && body.trim()) post.mutate();
           }}
         />
-        <div className="row">
-          <select value={kind} onChange={(e) => setKind(e.target.value as "answer" | "note")} aria-label="Message kind">
-            <option value="answer">answer</option>
-            <option value="note">note</option>
+        <div className="flex items-center gap-2 border-t border-line bg-canvas px-2 py-1.5">
+          <select
+            className="h-7 w-auto border-0 bg-transparent py-0 text-[13px] shadow-none"
+            value={kind}
+            onChange={(e) => setKind(e.target.value as "answer" | "note")}
+            aria-label="Message kind"
+          >
+            <option value="answer">Answer</option>
+            <option value="note">Note</option>
           </select>
-          <button className="primary" type="submit" disabled={!body.trim() || post.isPending}>
-            Send
-          </button>
+          <span className="flex-1" />
+          <Button variant="primary" size="xs" type="submit" disabled={!body.trim() || post.isPending}>
+            <IconSend size={12} /> Send
+          </Button>
         </div>
       </form>
     </div>

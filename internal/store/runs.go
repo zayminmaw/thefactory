@@ -301,10 +301,9 @@ func (s *Store) OpenGateForCard(ctx context.Context, cardID int64) (*Gate, error
 }
 
 // CloseOpenGatesForCard rejects any open gates of a card (used when a human
-// moves the card by hand).
-func (s *Store) CloseOpenGatesForCard(ctx context.Context, cardID int64, note string) error {
-	_, err := s.w.ExecContext(ctx, `UPDATE gates SET status='rejected', decided_by='human', decided_at=?, note=? WHERE card_id=? AND status='open'`, Now(), note, cardID)
-	return err
+// moves the card by hand) and returns the gates it closed.
+func (s *Store) CloseOpenGatesForCard(ctx context.Context, cardID int64, note string) ([]*Gate, error) {
+	return queryOn(ctx, s.w, scanGate, `UPDATE gates SET status='rejected', decided_by='human', decided_at=?, note=? WHERE card_id=? AND status='open' RETURNING `+gateCols, Now(), note, cardID)
 }
 
 // ---- backends

@@ -167,6 +167,7 @@ func (e *Engine) runAgentOnce(ctx context.Context, req agentReq, attempt int) (a
 		return agentRes{}, false, fmt.Errorf("backend %q not configured", bname)
 	}
 	model := e.Settings.Model(bname, rc.Tier)
+	effort := e.Settings.Effort(bname, rc.Tier, rc.Effort)
 	run := &store.Run{ProjectID: req.Project.ID, Role: req.Role, Backend: bname, Model: model, Attempt: attempt}
 	if req.Card != nil {
 		id := req.Card.ID
@@ -190,7 +191,7 @@ func (e *Engine) runAgentOnce(ctx context.Context, req agentReq, attempt int) (a
 		allow = append(allow, commandAllow(req.Cfg)...)
 	}
 	spec := backend.RunSpec{RunID: run.ID, Role: req.Role, Skill: def.Skill, Worktree: req.Dir, Prompt: prompt,
-		ContextFile: rel + "/context.md", Model: model, Tools: def.Tools, BashAllow: allow, MaxTurns: rc.MaxTurns,
+		ContextFile: rel + "/context.md", Model: model, Effort: effort, Tools: def.Tools, BashAllow: allow, MaxTurns: rc.MaxTurns,
 		BudgetUSD: rc.BudgetUSD, OutputSchema: def.Schema, ResumeSession: req.Resume}
 
 	rctx, cancel := context.WithCancel(ctx)

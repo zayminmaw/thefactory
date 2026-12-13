@@ -1,12 +1,13 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 
 // The Go server listens on 7777 and serves web/dist with an SPA fallback.
 // In dev, Vite proxies the whole API, including the SSE stream (/api/stream)
 // and the sign-in terminal WebSocket (/api/terminal).
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
     proxy: {

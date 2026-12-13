@@ -4,6 +4,7 @@ import { api, errorMessage, unwrap } from "../api/client";
 import { qk } from "../api/queries";
 import type { NewProject, Project } from "../api/types";
 import { Modal } from "./Modal";
+import { Button, cx, Field, Switch } from "./ui";
 
 export function NewProjectDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (p: Project) => void }) {
   const qc = useQueryClient();
@@ -33,64 +34,72 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose: () => void; 
   const pathOk = source === "url" ? repoUrl.trim() !== "" : path.trim().startsWith("/mnt/source/") && path.trim().length > 12;
 
   return (
-    <Modal title="New project" onClose={onClose}>
+    <Modal title="New project" description="The factory clones the repo into its own volume. It never works in your checkout." onClose={onClose}>
       <form
-        className="stack"
+        className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault();
           create.mutate();
         }}
       >
-        <label className="field">
-          <span>Name</span>
-          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} required />
-        </label>
-        <fieldset className="field">
-          <legend>Source</legend>
-          <label className="check">
-            <input type="radio" checked={source === "url"} onChange={() => setSource("url")} /> Repo URL
-          </label>
-          <label className="check">
-            <input type="radio" checked={source === "path"} onChange={() => setSource("path")} /> Mounted path
-          </label>
+        <Field label="Name">
+          <input autoFocus value={name} placeholder="my-app" onChange={(e) => setName(e.target.value)} required />
+        </Field>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium text-ink-muted">Source</span>
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-subtle p-1" role="radiogroup" aria-label="Source">
+            {(
+              [
+                ["url", "Repo URL"],
+                ["path", "Mounted path"],
+              ] as const
+            ).map(([v, l]) => (
+              <button
+                key={v}
+                type="button"
+                role="radio"
+                aria-checked={source === v}
+                onClick={() => setSource(v)}
+                className={cx(
+                  "h-7 cursor-pointer rounded-md text-[13px] font-medium transition-colors",
+                  source === v ? "bg-surface text-ink shadow-card" : "text-ink-muted hover:text-ink",
+                )}
+              >
+                {l}
+              </button>
+            ))}
+          </div>
           {source === "url" ? (
-            <input
-              aria-label="Repo URL"
-              placeholder="git@github.com:you/repo.git"
-              value={repoUrl}
-              onChange={(e) => setRepoUrl(e.target.value)}
-            />
+            <input aria-label="Repo URL" className="font-mono" placeholder="git@github.com:you/repo.git" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} />
           ) : (
-            <input aria-label="Source path" value={path} onChange={(e) => setPath(e.target.value)} />
+            <input aria-label="Source path" className="font-mono" value={path} onChange={(e) => setPath(e.target.value)} />
           )}
-          <span className="muted small">
+          <span className="text-xs text-ink-faint">
             {source === "url"
-              ? "The factory clones it into its own volume and pushes with the deploy key."
-              : "A repo bind-mounted under /mnt/source. The factory clones it; it never works in your checkout."}
+              ? "Cloned into the factory's volume; pushes use the deploy key."
+              : "A repo bind-mounted under /mnt/source. The factory clones it."}
           </span>
-        </fieldset>
-        <div className="grid2">
-          <label className="field">
-            <span>Default branch</span>
-            <input value={branch} onChange={(e) => setBranch(e.target.value)} />
-          </label>
-          <label className="field">
-            <span>Card key prefix (optional)</span>
-            <input value={keyPrefix} placeholder="e.g. WEB" onChange={(e) => setKeyPrefix(e.target.value)} />
-          </label>
         </div>
-        <label className="check">
-          <input type="checkbox" checked={greenfield} onChange={(e) => setGreenfield(e.target.checked)} /> Greenfield (empty repo;
-          start with an idea chat)
-        </label>
-        {create.error && <p className="error-text">{errorMessage(create.error)}</p>}
-        <div className="row">
-          <button className="primary" type="submit" disabled={!name.trim() || !pathOk || create.isPending}>
-            {create.isPending ? "Creating…" : "Create project"}
-          </button>
-          <button type="button" className="ghost" onClick={onClose}>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Default branch">
+            <input className="font-mono" value={branch} onChange={(e) => setBranch(e.target.value)} />
+          </Field>
+          <Field label="Card key prefix" hint="Optional, e.g. WEB">
+            <input className="font-mono" value={keyPrefix} placeholder="WEB" onChange={(e) => setKeyPrefix(e.target.value)} />
+          </Field>
+        </div>
+        <div className="rounded-lg border border-line p-3">
+          <Switch checked={greenfield} onChange={setGreenfield} label={<span className="font-medium text-ink">Greenfield project</span>} />
+          <p className="mt-1 pl-10 text-xs text-ink-muted">An empty repo. You start with an idea chat instead of an onboarding scan.</p>
+        </div>
+        {create.error && <p className="text-[13px] text-err">{errorMessage(create.error)}</p>}
+        <div className="flex justify-end gap-2 border-t border-line pt-4">
+          <Button variant="ghost" onClick={onClose}>
             Cancel
-          </button>
+          </Button>
+          <Button variant="primary" type="submit" disabled={!name.trim() || !pathOk || create.isPending}>
+            {create.isPending ? "Creating…" : "Create project"}
+          </Button>
         </div>
       </form>
     </Modal>

@@ -60,6 +60,23 @@ export function applyMove(card: Card, to: Column, position: number): Card {
   }
 }
 
+/**
+ * True while a card waits in To do for its spec check (the human dragged it to
+ * Ready; the server moves it there only when the Spec Checker passes).
+ */
+export function isSpecPending(card: Pick<Card, "column" | "spec_requested">): boolean {
+  return card.column === "todo" && card.spec_requested;
+}
+
+/**
+ * The column the board draws a card in. A card waiting on its spec check is
+ * drawn in Ready, where the human dropped it, marked as pending; its real
+ * column stays To do.
+ */
+export function boardColumn(card: Pick<Card, "column" | "spec_requested">): Column {
+  return isSpecPending(card) ? "ready" : card.column;
+}
+
 export function sortCards(cards: Card[]): Card[] {
   return [...cards].sort((a, b) => a.position - b.position || a.id - b.id);
 }

@@ -635,7 +635,7 @@ components:
     GateDecision:
       type: object
       properties:
-        action: { type: string, enum: ["", take_over, overrule, close, request_changes, revise], description: Refines approve or reject; see the Gates table in SPEC.md. }
+        action: { type: string, enum: ["", take_over, overrule, close, request_changes, revise], description: Refines approve or reject; see the Gates table in docs/risk-and-gates.md. }
         note: { type: string }
     Backend:
       type: object
@@ -655,14 +655,17 @@ components:
       properties: { ok: { type: boolean }, error: { type: string } }
     Settings:
       type: object
-      required: [port, concurrency, models, retention, preview_ports, stall_minutes, docker_socket, exposed]
+      required: [port, concurrency, models, tiers, effort_levels, retention, preview_ports, stall_minutes, docker_socket, exposed]
       properties:
         port: { type: integer }
+        tiers: { type: array, description: "Model tiers roles name; models and efforts are keyed by these.", items: { type: string } }
+        effort_levels: { type: object, description: "backend -> effort values its CLI accepts. Backends missing here accept any value.", additionalProperties: { type: array, items: { type: string } } }
         concurrency:
           type: object
           required: [per_backend, build]
           properties: { per_backend: { type: integer }, build: { type: integer } }
         models: { type: object, additionalProperties: { type: object, additionalProperties: { type: string } } }
+        efforts: { type: object, description: "backend -> tier -> reasoning effort, one of the backend's effort_levels. Empty uses the CLI default.", additionalProperties: { type: object, additionalProperties: { type: string } } }
         retention:
           type: object
           required: [runs_days, events_days, signatures_days, worktree_hours]
@@ -681,6 +684,7 @@ components:
           type: object
           properties: { per_backend: { type: integer, minimum: 1, maximum: 8 }, build: { type: integer, minimum: 1, maximum: 8 } }
         models: { type: object, additionalProperties: { type: object, additionalProperties: { type: string } } }
+        efforts: { type: object, description: "backend -> tier -> reasoning effort, one of the backend's effort_levels. Empty uses the CLI default.", additionalProperties: { type: object, additionalProperties: { type: string } } }
         stall_minutes: { type: integer, minimum: 1 }
     Setup:
       type: object

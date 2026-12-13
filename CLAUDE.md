@@ -39,7 +39,7 @@ If a task conflicts with these rules, surface the conflict instead of silently r
 - Run on the host with scripted fake agents: `make dev-fake` → http://127.0.0.1:7777
 - Image: `make docker`; full stack: `docker compose up -d --build`
 
-`SPEC.md` is the source of truth. When a decision changes, update the spec in the same change.
+The design docs in `docs/` (index: `docs/README.md`) are the source of truth. When a decision changes, update the doc that covers it in the same change.
 
 ## Layout
 
@@ -49,15 +49,15 @@ If a task conflicts with these rules, surface the conflict instead of silently r
 
 A self-hosted, single-user Docker app (Apache-2.0). It turns kanban cards into reviewed, tested git branches by running the user's own `claude` and `codex` CLIs through fixed roles and gates. The human is Product Owner (writes and accepts cards) and Gatekeeper (answers questions, approves risky plans and pushes). The user always opens and merges the PR.
 
-## Planned stack (SPEC.md › Architecture)
+## Stack (docs/architecture.md)
 
 - **Backend:** Go, `chi` for HTTP, `modernc.org/sqlite` (pure Go, no cgo; WAL mode, one writer goroutine), SSE (or `coder/websocket`) for live updates.
-- **Frontend:** React with Vite, TanStack Query and dnd-kit. The TypeScript client is generated from an OpenAPI spec, so do not hand-write shared types.
+- **Frontend:** React with Vite, Tailwind CSS, TanStack Query and dnd-kit. The TypeScript client is generated from an OpenAPI spec, so do not hand-write shared types.
 - **Packaging:** one image holding the Go server, the React board, pinned `claude` and `codex` CLIs (auto-update off, `DISABLE_AUTOUPDATER=1`), and Playwright with Chromium only. The container runs as a non-root user.
 
 ## Core invariants
 
-These rules shape most of the design. Do not break them without changing the spec first.
+These rules shape most of the design. Do not break them without changing the docs first.
 
 - **Deterministic code owns the pipeline; agents fill only the steps that need judgment.** The Go server, never an agent, creates worktrees, runs CI, computes risk tiers, pushes branches and moves cards.
 - **Never touch vendor credentials.** Spawn the unmodified `claude` CLI, not the Agent SDK, for subscription users. Never read, copy or log `~/.claude`, `CLAUDE_CODE_OAUTH_TOKEN` or `~/.codex/auth.json`. Check login state only by running the CLI. Use `--bare` only with an API key.
@@ -69,10 +69,10 @@ These rules shape most of the design. Do not break them without changing the spe
 - **Two stores:** knowledge that should outlive the factory goes in the target repo's `.factory/memory/` and reaches git only through a reviewed commit. Run data (cards, runs, events, failure signatures) goes in SQLite in the factory volume.
 - **Two config files:** per-project config is `.factory/factory.yaml` in the target repo. Factory-wide settings (concurrency, ports, tier-to-model mapping, retention) are in `/data/settings.yaml`.
 
-## Key components (SPEC.md › Components)
+## Key components (docs/architecture.md › Components)
 
 Board API, Scheduler, Blueprint runner, Agent adapters (shared `Backend` interface: `Status`, `Run`, `Cancel`), Workspace manager, CI runner, Preview manager (port pool 4100–4199), Memory service and Git service. Cancelling a run sends SIGINT, then SIGTERM after a grace period.
 
 ## Build order
 
-Follow the milestones in SPEC.md: M0 walking skeleton (Claude adapter and Implementer only) → M1 core pipeline → M2 Codex adapter → M3 verification → M4 setup and memory → M5 release. Each milestone has an exit criterion in the spec.
+Follow the milestones in docs/roadmap.md: M0 walking skeleton (Claude adapter and Implementer only) → M1 core pipeline → M2 Codex adapter → M3 verification → M4 setup and memory → M5 release. Each milestone has an exit criterion in that doc.

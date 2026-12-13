@@ -1,5 +1,5 @@
 // Package config loads the per-project .factory/factory.yaml and the
-// factory-wide /data/settings.yaml (SPEC.md › Data model, API and config).
+// factory-wide /data/settings.yaml (docs/data-model.md).
 package config
 
 import (
@@ -31,8 +31,10 @@ type Preview struct {
 }
 
 type Role struct {
-	Backend   string  `yaml:"backend,omitempty" json:"backend,omitempty"`
-	Tier      string  `yaml:"tier,omitempty" json:"tier,omitempty"`
+	Backend string `yaml:"backend,omitempty" json:"backend,omitempty"`
+	Tier    string `yaml:"tier,omitempty" json:"tier,omitempty"`
+	// Effort overrides the tier's reasoning effort for this role (see Settings.Effort).
+	Effort    string  `yaml:"effort,omitempty" json:"effort,omitempty"`
 	MaxTries  int     `yaml:"max_tries,omitempty" json:"max_tries,omitempty"`
 	MaxRounds int     `yaml:"max_rounds,omitempty" json:"max_rounds,omitempty"`
 	MaxTurns  int     `yaml:"max_turns,omitempty" json:"max_turns,omitempty"`
@@ -52,6 +54,16 @@ type Roles struct {
 	Librarian    Role `yaml:"librarian" json:"librarian"`
 	Release      Role `yaml:"release" json:"release"`
 	TicketWriter Role `yaml:"ticket_writer" json:"ticket_writer"`
+}
+
+// ByName maps each role's factory.yaml key to the role, so defaulting,
+// validation and lookup share one list.
+func (r *Roles) ByName() map[string]*Role {
+	return map[string]*Role{
+		"spec_checker": &r.SpecChecker, "planner": &r.Planner, "implementer": &r.Implementer,
+		"fixer": &r.Fixer, "reviewer": &r.Reviewer, "test_author": &r.TestAuthor,
+		"librarian": &r.Librarian, "release": &r.Release, "ticket_writer": &r.TicketWriter,
+	}
 }
 
 type MediumIf struct {
@@ -112,16 +124,14 @@ func ParseProject(b []byte) (Project, error) {
 	if p.Version != 1 {
 		return p, fmt.Errorf("factory.yaml: unsupported version %d", p.Version)
 	}
-	mergeRole(&p.Roles.SpecChecker, DefaultProject().Roles.SpecChecker)
 	d := DefaultProject().Roles
-	mergeRole(&p.Roles.Planner, d.Planner)
-	mergeRole(&p.Roles.Implementer, d.Implementer)
-	mergeRole(&p.Roles.Fixer, d.Fixer)
-	mergeRole(&p.Roles.Reviewer, d.Reviewer)
-	mergeRole(&p.Roles.TestAuthor, d.TestAuthor)
-	mergeRole(&p.Roles.Librarian, d.Librarian)
-	mergeRole(&p.Roles.Release, d.Release)
-	mergeRole(&p.Roles.TicketWriter, d.TicketWriter)
+	defaults := d.ByName()
+	for name, r := range p.Roles.ByName() {
+		mergeRole(r, *defaults[name])
+		if err := CheckEffort(r.Backend, r.Effort); err != nil {
+			return p, fmt.Errorf("factory.yaml: roles.%s.effort: %w", name, err)
+		}
+	}
 	if p.Risk.MediumIf.FilesOver == 0 {
 		p.Risk.MediumIf.FilesOver = 10
 	}

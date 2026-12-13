@@ -31,7 +31,7 @@ if [[ "${FACTORY_FIREWALL:-0}" == "1" ]]; then
 fi
 
 if [[ -S /var/run/docker.sock ]]; then
-  echo "WARNING: the Docker socket is mounted. Agents can control the host's Docker (SPEC.md › Security)." >&2
+  echo "WARNING: the Docker socket is mounted. Agents can control the host's Docker (docs/security.md)." >&2
   sock_gid=$(stat -c %g /var/run/docker.sock)
   if [[ "$sock_gid" == "0" ]]; then
     # Never put agent in the root group; give the socket its own group.

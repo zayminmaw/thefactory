@@ -1,5 +1,5 @@
 // Package risk computes the rule-based risk tier and checks protected paths
-// (SPEC.md › Risk tiers and human gates). Rules can only raise a tier.
+// (docs/risk-and-gates.md). Rules can only raise a tier.
 package risk
 
 import (

@@ -1,4 +1,4 @@
-// Package backend defines the agent adapter contract (SPEC.md › Adapter
+// Package backend defines the agent adapter contract (docs/workspace.md › Adapter
 // contract). Each adapter spawns the vendor's unmodified CLI as a child
 // process and never touches its credentials.
 package backend
@@ -24,6 +24,7 @@ type RunSpec struct {
 	Prompt      string // task text appended after the skill invocation
 	ContextFile string // path of the context pack, relative to Worktree
 	Model       string // resolved model name; empty uses the CLI default
+	Effort      string // reasoning effort; empty uses the CLI default
 	Tools       string // ToolsReadOnly | ToolsEdit | ToolsEditBash
 	BashAllow   []string
 	MaxTurns    int

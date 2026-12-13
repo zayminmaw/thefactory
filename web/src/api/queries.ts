@@ -52,9 +52,10 @@ export function useThread(cardId: number) {
   });
 }
 
-export function useRuns(cardId: number) {
+export function useRuns(cardId: number, enabled = true) {
   return useQuery({
     queryKey: qk.runs(cardId),
+    enabled,
     queryFn: () => unwrap(api.GET("/api/cards/{id}/runs", id(cardId))),
   });
 }

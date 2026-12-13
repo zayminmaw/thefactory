@@ -1,4 +1,4 @@
-// Package gitd is the push helper (SPEC.md › Components › Git service).
+// Package gitd is the push helper (docs/architecture.md › Git service).
 //
 // In the container it runs as `factory gitd` under OS user factory-git, the
 // only user that can read the push key. It keeps one bare mirror per project.

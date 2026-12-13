@@ -1,6 +1,6 @@
 # Security
 
-thefactory runs AI agents that execute shell commands inside a container. Read the "Security model" section of the [README](README.md) and the Security section of [SPEC.md](SPEC.md) before using it.
+thefactory runs AI agents that execute shell commands inside a container. Read the "Security model" section of the [README](README.md) and [docs/security.md](docs/security.md) before using it.
 
 ## Supported use
 

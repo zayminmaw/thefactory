@@ -3,10 +3,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, unwrap } from "../api/client";
 import { qk, useDecideGate, useSetup } from "../api/queries";
 import type { Project, Setup } from "../api/types";
-import { ErrorNote, Loading } from "../components/Evidence";
+import { IconAlert, IconRefresh } from "../components/icons";
+import { Badge, Button, Callout, cx, ErrorNote, Facts, Loading, Page, PageHeader, Panel } from "../components/ui";
 import { useToast } from "../components/Toast";
 import { useProjectId } from "../hooks";
-import { dateTime } from "../lib/format";
+import { dateTime, humanize } from "../lib/format";
 
 export function SetupPage() {
   const pid = useProjectId()!;
@@ -69,62 +70,97 @@ function SetupView({ pid, setup }: { pid: number; setup: Setup }) {
   });
 
   return (
-    <div className="setup page">
-      <header className="row">
-        <h2>Project setup: {p.name}</h2>
-        <span className={`badge status-${p.status}`}>{p.status}</span>
-        <span className="grow" />
-        <button className="small" onClick={() => onboard.mutate()} disabled={onboard.isPending}>
-          Re-run onboarding scan
-        </button>
-        <button className="small" onClick={() => librarian.mutate()} disabled={librarian.isPending} title="Ask the Librarian to propose memory updates">
-          Run Librarian
-        </button>
-      </header>
-      <dl className="facts">
-        <dt>Repo</dt>
-        <dd className="mono">{p.repo_url || p.source_path}</dd>
-        <dt>Default branch</dt>
-        <dd className="mono">{p.default_branch}</dd>
-        <dt>Clone</dt>
-        <dd className="mono">{p.clone_path}</dd>
-        <dt>Greenfield</dt>
-        <dd>{p.settings.greenfield ? "yes" : "no"}</dd>
-      </dl>
+    <Page>
+      <PageHeader
+        title="Project setup"
+        meta={<Badge tone={p.status === "ready" ? "ok" : p.status === "error" ? "err" : "info"}>{p.status}</Badge>}
+        description={`How the factory works with ${p.name}: the onboarding scan, the setup files in .factory/, and the baseline CI run every card is measured against.`}
+        actions={
+          <>
+            <Button onClick={() => onboard.mutate()} disabled={onboard.isPending}>
+              <IconRefresh size={14} /> Re-run onboarding scan
+            </Button>
+            <Button onClick={() => librarian.mutate()} disabled={librarian.isPending} title="Ask the Librarian to propose memory updates">
+              Run Librarian
+            </Button>
+          </>
+        }
+      />
 
       {setup.gate_id != null && (
-        <section className="callout">
-          <b>The setup files are waiting for your approval.</b> Approving pushes the <span className="mono">factory/setup</span> branch
-          (high tier, because it touches <span className="mono">.factory/</span>). Save any edits first.
-          <div className="row">
-            <button className="primary" onClick={() => decide.mutate({ id: setup.gate_id!, approve: true })} disabled={decide.isPending || dirty}>
+        <Callout tone="accent" icon={<IconAlert />}>
+          <b className="font-semibold">The setup files are waiting for your approval.</b> Approving pushes the{" "}
+          <span className="font-mono">factory/setup</span> branch (high tier, because it touches <span className="font-mono">.factory/</span>). Save
+          any edits first.
+          <div className="mt-3 flex gap-2">
+            <Button variant="primary" onClick={() => decide.mutate({ id: setup.gate_id!, approve: true })} disabled={decide.isPending || dirty}>
               Approve setup
-            </button>
-            <button className="danger" onClick={() => decide.mutate({ id: setup.gate_id!, approve: false })} disabled={decide.isPending}>
+            </Button>
+            <Button variant="danger-ghost" onClick={() => decide.mutate({ id: setup.gate_id!, approve: false })} disabled={decide.isPending}>
               Reject
-            </button>
+            </Button>
           </div>
-        </section>
+        </Callout>
       )}
 
-      <section>
-        <h3>Onboarding scan</h3>
-        {setup.onboarding ? <Onboarding data={setup.onboarding} /> : <p className="muted">No scan results yet.</p>}
-      </section>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <Panel title="Repository" className="lg:col-span-2">
+          <Facts
+            items={[
+              ["Source", <span className="font-mono text-xs break-all">{p.repo_url || p.source_path}</span>],
+              ["Default branch", <span className="font-mono text-xs">{p.default_branch}</span>],
+              ["Factory clone", <span className="font-mono text-xs break-all">{p.clone_path}</span>],
+              ["Card keys", <span className="font-mono text-xs">{p.key_prefix}-1, {p.key_prefix}-2, …</span>],
+              ["Greenfield", p.settings.greenfield ? "yes" : "no"],
+            ]}
+          />
+        </Panel>
 
-      <section>
-        <h3>Hooks and MCP servers found</h3>
+        <Panel
+          title="Baseline CI"
+          actions={
+            <Button size="xs" onClick={() => baseline.mutate()} disabled={baseline.isPending}>
+              <IconRefresh size={12} /> Run again
+            </Button>
+          }
+        >
+          <div className="flex items-center gap-3">
+            <span
+              className={cx(
+                "flex size-10 items-center justify-center rounded-full text-lg font-semibold",
+                setup.baseline_green ? "bg-ok-soft text-ok" : "bg-err-soft text-err",
+              )}
+            >
+              {setup.baseline_green ? "✓" : "!"}
+            </span>
+            <div>
+              <div className={cx("text-sm font-semibold", setup.baseline_green ? "text-ok" : "text-err")}>
+                {setup.baseline_green ? "Green" : "Not green"}
+              </div>
+              {p.settings.baseline_at ? <div className="text-xs text-ink-faint">{dateTime(p.settings.baseline_at)}</div> : null}
+            </div>
+          </div>
+          {!setup.baseline_green && (
+            <p className="mt-3 text-xs text-ink-muted">While the baseline is red, a “Fix baseline” card sits at the top of Ready and nothing else is dispatched.</p>
+          )}
+          {setup.baseline_log && (
+            <details className="mt-3" open={!setup.baseline_green}>
+              <summary className="cursor-pointer text-xs font-medium text-ink-muted">Log</summary>
+              <pre className="log mt-2">{setup.baseline_log}</pre>
+            </details>
+          )}
+        </Panel>
+      </div>
+
+      <Panel title="Hooks and MCP servers" description="Found in the repo. These run without a prompt whenever an agent starts here.">
         {setup.hooks_found?.length ? (
-          <>
-            <p className="warning">
-              These run without a prompt whenever an agent starts in this repo. Confirm only if you trust them.
-            </p>
-            <ul className="mono small">
+          <div className="flex flex-col gap-3">
+            <ul className="flex flex-col gap-1 rounded-lg border border-line bg-canvas p-3 font-mono text-xs">
               {setup.hooks_found.map((h) => (
                 <li key={h}>{h}</li>
               ))}
             </ul>
-            <label className="check">
+            <label className={cx("flex items-center gap-2 text-[13px]", !p.settings.hooks_confirmed && "text-warn")}>
               <input
                 type="checkbox"
                 checked={p.settings.hooks_confirmed}
@@ -133,94 +169,73 @@ function SetupView({ pid, setup }: { pid: number; setup: Setup }) {
               />
               I trust these hooks; let agents run with them
             </label>
-          </>
+          </div>
         ) : (
-          <p className="muted">None found.</p>
+          <p className="text-[13px] text-ink-faint">None found.</p>
         )}
-      </section>
+      </Panel>
 
-      <section>
-        <h3>Setup files</h3>
-        {paths.length === 0 && <p className="muted">No drafts yet; the onboarding scan writes them.</p>}
-        {paths.map((path) => (
-          <label key={path} className="field">
-            <span className="mono">
-              .factory/{path}
-              {files[path] !== setup.files[path] && <span className="muted"> (edited)</span>}
-            </span>
-            <textarea
-              className="mono"
-              rows={Math.min(30, Math.max(6, (files[path] ?? "").split("\n").length + 1))}
-              value={files[path] ?? ""}
-              onChange={(e) => setFiles({ ...files, [path]: e.target.value })}
-              spellCheck={false}
-            />
-          </label>
-        ))}
-        {paths.length > 0 && (
-          <div className="row">
-            <button className="primary" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
-              Save
-            </button>
-            {dirty && (
-              <button className="ghost" onClick={() => setFiles({ ...setup.files })}>
-                Discard edits
-              </button>
-            )}
+      <Panel
+        title="Setup files"
+        description="Drafted by the onboarding scan into .factory/. They reach your repo only through the setup approval."
+        actions={
+          paths.length > 0 && (
+            <>
+              {dirty && (
+                <Button variant="ghost" onClick={() => setFiles({ ...setup.files })}>
+                  Discard edits
+                </Button>
+              )}
+              <Button variant="primary" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
+                Save
+              </Button>
+            </>
+          )
+        }
+      >
+        {paths.length === 0 ? (
+          <p className="text-[13px] text-ink-faint">No drafts yet; the onboarding scan writes them.</p>
+        ) : (
+          <div className="flex flex-col gap-4">
+            {paths.map((path) => (
+              <label key={path} className="flex flex-col gap-1.5">
+                <span className="flex items-center gap-2 font-mono text-xs text-ink-muted">
+                  .factory/{path}
+                  {files[path] !== setup.files[path] && <Badge tone="warn">edited</Badge>}
+                </span>
+                <textarea
+                  className="font-mono text-[12px] leading-relaxed"
+                  rows={Math.min(30, Math.max(6, (files[path] ?? "").split("\n").length + 1))}
+                  value={files[path] ?? ""}
+                  onChange={(e) => setFiles({ ...files, [path]: e.target.value })}
+                  spellCheck={false}
+                />
+              </label>
+            ))}
           </div>
         )}
-      </section>
+      </Panel>
 
-      <section>
-        <h3>Baseline CI</h3>
-        <p>
-          Result:{" "}
-          <b className={setup.baseline_green ? "ok-text" : "error-text"}>{setup.baseline_green ? "green" : "not green"}</b>
-          {p.settings.baseline_at ? <span className="muted"> · {dateTime(p.settings.baseline_at)}</span> : null}
-        </p>
-        {!setup.baseline_green && (
-          <p className="muted small">
-            While the baseline is red, a “Fix baseline” card sits at the top of Ready and nothing else is dispatched.
-          </p>
-        )}
-        <button onClick={() => baseline.mutate()} disabled={baseline.isPending}>
-          Run baseline again
-        </button>
-        {setup.baseline_log && (
-          <details open={!setup.baseline_green}>
-            <summary>Log</summary>
-            <pre className="log">{setup.baseline_log}</pre>
-          </details>
-        )}
-      </section>
-    </div>
+      <Panel title="Onboarding scan" description="What the scan learned about the repo.">
+        {setup.onboarding ? <Onboarding data={setup.onboarding} /> : <p className="text-[13px] text-ink-faint">No scan results yet.</p>}
+      </Panel>
+    </Page>
   );
 }
 
 /** The onboarding object is untyped in openapi.yaml; show its fields readably. */
 function Onboarding({ data }: { data: Record<string, unknown> }) {
-  return (
-    <dl className="facts">
-      {Object.entries(data).map(([k, v]) => (
-        <div key={k}>
-          <dt>{k.replace(/_/g, " ")}</dt>
-          <dd>
-            <Value v={v} />
-          </dd>
-        </div>
-      ))}
-    </dl>
-  );
+  return <Facts items={Object.entries(data).map(([k, v]) => [humanize(k), <Value v={v} />])} />;
 }
 
 function Value({ v }: { v: unknown }) {
-  if (v === null || v === undefined || v === "") return <span className="muted">–</span>;
-  if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return <span className="mono">{String(v)}</span>;
+  if (v === null || v === undefined || v === "") return <span className="text-ink-faint">–</span>;
+  if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return <span className="font-mono text-xs">{String(v)}</span>;
   if (Array.isArray(v)) {
-    if (!v.length) return <span className="muted">none</span>;
-    if (v.every((x) => typeof x !== "object" || x === null)) return <span className="mono">{v.join(", ")}</span>;
+    if (!v.length) return <span className="text-ink-faint">none</span>;
+    if (v.every((x) => typeof x !== "object" || x === null)) return <span className="font-mono text-xs">{v.join(", ")}</span>;
     return (
-      <ul>
+      <ul className="flex flex-col gap-2">
         {v.map((x, i) => (
           <li key={i}>
             <Value v={x} />

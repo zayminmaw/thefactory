@@ -1,0 +1,37 @@
+# Agent roles
+
+Each role is a **blueprint**: fixed steps around one agent step. Each agent step is a fresh CLI session started with a role skill (`/factory-<role>`), a context pack file, and a tool allowlist. No role can see another role's transcript; roles share only files.
+
+## Core pipeline
+
+| # | Role | Input (context pack) | Output | Tools allowed | Model tier | Fixed steps around it |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Spec Checker | Card text, AC, repo summary | `spec.json`: pass, or a list of questions | Read-only | Small | Before: lint the card (has AC, has type). After: post questions to the thread and move the card to Needs you |
+| 2 | Planner | Card, AC, repo, `.factory/memory/` | `plan.md` (steps, files touched, test plan, risk tier with reasons) | Read-only + write `plan.md` | Strong | After: compute the rule-based tier; final tier = max(planner, rules) |
+| 3 | Implementer | Card, AC, `plan.md`, contract tests | Commits on `factory/<card-id>` | Edit, Bash in worktree | Mid | Before: create worktree, run setup hook. After: check protected paths, run local CI |
+| 4 | Fixer | CI failure log (trimmed), diff, `plan.md` | One fix commit per try | Edit, Bash in worktree | Mid | Loop: run CI → Fixer → CI, max 3 tries. Stop early if the same failure signature repeats twice |
+| 5 | Reviewer | Card, AC, `plan.md`, diff vs base, CI summary. **Not** the implementer's transcript or notes | `review.json`: pass/fail, findings with file, line, severity, AC id | Read-only + run tests | Strong, ideally the other vendor | After: fail → findings go back to the Implementer, max 2 rounds |
+
+## Optional roles
+
+| # | Role | When it runs | Output |
+| --- | --- | --- | --- |
+| 6 | Ticket Writer | From the "New idea" chat panel | Draft cards in To do, each with AC. Never moves them to Ready |
+| 7 | Test Author | After Planning, before Building, when the card or project turns it on | Playwright E2E tests mapped to AC ids, committed first. They must fail before code exists (a quick run checks this) |
+| 8 | Librarian | Every N completed runs (default 20) or on demand | A proposal card in Needs you with a diff to `CLAUDE.md`, `AGENTS.md`, `.factory/memory/` or a skill override |
+| 9 | Release | In Verifying, after checks pass | A changelog entry, a running local preview and a smoke-check result |
+
+## Rules that keep roles honest
+
+- **Reviewer independence.** A new session with only the files listed above. The default sets the Reviewer to the other backend (Codex reviews Claude's code and vice versa) when both are signed in.
+- **Locked contract tests.** After the Test Author commits, the factory records the hash of each test file. If the Implementer or Fixer changes one, the run fails. Only the human can unlock a test.
+- **Optional holdout mode.** As at StrongDM, E2E tests can stay outside the worktree and run only in Verifying, so the Implementer cannot write code that targets them.
+- **No questions mid-run.** Agent steps run non-interactively. Claude runs with `--permission-prompts none`, which removes `AskUserQuestion`. A role that needs input writes `questions.json`; the factory posts it to the card thread and moves the card to Needs you.
+- **Structured outputs.** Spec Checker, Planner and Reviewer return JSON. Claude Code supports `--json-schema` with `--output-format json`; Codex supports `codex exec --output-schema <file>`. Invalid JSON counts as a failed run.
+- **Budgets.** Each role has a turn limit (counted by the adapter from the event stream) and, for API-key users, a `--max-budget-usd` cap. `--output-format json` reports `total_cost_usd` (a client-side estimate), which is stored per run.
+
+## Model mapping
+
+Roles name a tier (`small`, `mid`, `strong`), not a model. `/data/settings.yaml` maps each backend's tiers to a model and a reasoning effort (`models` and `efforts`, edited on the Agents page), so users can change them without code changes. Example defaults: Claude `small = haiku`, `mid = sonnet`, `strong = opus`; Codex tiers set from its own model list at setup. A blank model or effort uses the CLI's default.
+
+Effort reaches the CLI as `claude --effort <level>` (low, medium, high, xhigh, max) or `codex exec -c model_reasoning_effort="<level>"` (minimal, low, medium, high, xhigh; a model may support only some). A role can override its tier's effort in `factory.yaml` (`roles.planner.effort: max`). The server rejects a value the backend does not accept, in `factory.yaml`, in `settings.yaml` at startup and on save; the settings API returns the accepted values (`effort_levels`) so the board does not keep its own copy; if a card's backend override moves a role to a backend that does not accept its effort, the tier's effort applies instead.

@@ -64,7 +64,7 @@ RUN npm install -g \
     && npm cache clean --force
 RUN mkdir -p /ms-playwright && npx -y playwright@${PLAYWRIGHT_VERSION} install --with-deps chromium
 
-# Three users (SPEC.md › Security):
+# Three users (docs/security.md):
 #   factory      runs the server; owns the database
 #   agent        runs agent CLIs, CI, previews and git in worktrees (via sudo)
 #   factory-git  runs gitd; the only user that can read the push key

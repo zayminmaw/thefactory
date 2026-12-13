@@ -1,4 +1,4 @@
-// Package store is the factory's SQLite layer (SPEC.md › Data model).
+// Package store is the factory's SQLite layer (docs/data-model.md).
 // Writes go through one connection, so they are serialized; reads use a pool.
 package store
 
@@ -130,7 +130,12 @@ func (s *Store) QueryRow(ctx context.Context, q string, args ...any) *sql.Row {
 // queryAll runs a read query and scans every row. It never returns a nil
 // slice, so empty results encode as [] in JSON.
 func queryAll[T any](ctx context.Context, s *Store, scan func(scanner) (T, error), q string, args ...any) ([]T, error) {
-	rows, err := s.r.QueryContext(ctx, q, args...)
+	return queryOn(ctx, s.r, scan, q, args...)
+}
+
+// queryOn is queryAll on a given pool; writes with RETURNING use s.w.
+func queryOn[T any](ctx context.Context, db *sql.DB, scan func(scanner) (T, error), q string, args ...any) ([]T, error) {
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -4,8 +4,9 @@ import { api, errorMessage, unwrap } from "../api/client";
 import { qk } from "../api/queries";
 import type { ACInput, Card, CardType } from "../api/types";
 import { CARD_TYPES, parseLabels } from "../lib/cardForm";
-import { ACLines } from "./CardEditor";
+import { ACEditor } from "./CardEditor";
 import { Modal } from "./Modal";
+import { Button, Field } from "./ui";
 
 export function NewCardDialog({ projectId, onClose }: { projectId: number; onClose: () => void }) {
   const qc = useQueryClient();
@@ -37,55 +38,41 @@ export function NewCardDialog({ projectId, onClose }: { projectId: number; onClo
   });
 
   return (
-    <Modal title="New card" onClose={onClose} wide>
+    <Modal title="New card" description="Cards start in To do. Drag one to Ready to run the spec check." onClose={onClose} wide>
       <form
-        className="stack"
+        className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault();
           if (title.trim()) create.mutate();
         }}
       >
-        <label className="field">
-          <span>Title</span>
-          <input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} required />
-        </label>
-        <label className="field">
-          <span>Description</span>
-          <textarea rows={5} value={description} onChange={(e) => setDescription(e.target.value)} />
-        </label>
-        <div className="grid2">
-          <label className="field">
-            <span>Type</span>
+        <Field label="Title">
+          <input autoFocus value={title} placeholder="What should change?" onChange={(e) => setTitle(e.target.value)} required />
+        </Field>
+        <Field label="Description" hint="Markdown. Say who it's for and why it matters.">
+          <textarea rows={4} value={description} onChange={(e) => setDescription(e.target.value)} />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Type">
             <select value={type} onChange={(e) => setType(e.target.value as CardType)}>
               {CARD_TYPES.map((t) => (
                 <option key={t}>{t}</option>
               ))}
             </select>
-          </label>
-          <label className="field">
-            <span>Labels</span>
+          </Field>
+          <Field label="Labels">
             <input value={labels} placeholder="comma, separated" onChange={(e) => setLabels(e.target.value)} />
-          </label>
+          </Field>
         </div>
-        <div className="field">
-          <span>Acceptance criteria</span>
-          {acs.map((a, i) => (
-            <div key={i} className="ac">
-              <ACLines ac={a} onChange={(k, v) => setAcs(acs.map((x, j) => (j === i ? { ...x, [k]: v } : x)))} />
-            </div>
-          ))}
-          <button type="button" className="small" onClick={() => setAcs([...acs, { given: "", when: "", then: "" }])}>
-            Add criterion
-          </button>
-        </div>
-        {create.error && <p className="error-text">{errorMessage(create.error)}</p>}
-        <div className="row">
-          <button className="primary" type="submit" disabled={!title.trim() || create.isPending}>
-            Create in To do
-          </button>
-          <button type="button" className="ghost" onClick={onClose}>
+        <ACEditor acs={acs} onChange={setAcs} />
+        {create.error && <p className="text-[13px] text-err">{errorMessage(create.error)}</p>}
+        <div className="flex justify-end gap-2 border-t border-line pt-4">
+          <Button variant="ghost" onClick={onClose}>
             Cancel
-          </button>
+          </Button>
+          <Button variant="primary" type="submit" disabled={!title.trim() || create.isPending}>
+            Create card
+          </Button>
         </div>
       </form>
     </Modal>

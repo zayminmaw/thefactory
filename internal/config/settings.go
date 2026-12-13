@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -34,12 +36,14 @@ type Network struct {
 }
 
 type Settings struct {
-	Port         int                          `yaml:"port" json:"port"`
-	DataDir      string                       `yaml:"data_dir" json:"data_dir"`
-	SkillsDir    string                       `yaml:"skills_dir" json:"skills_dir"`
-	GitdSocket   string                       `yaml:"gitd_socket" json:"gitd_socket"`
-	Concurrency  Concurrency                  `yaml:"concurrency" json:"concurrency"`
-	Models       map[string]map[string]string `yaml:"models" json:"models"` // backend -> tier -> model
+	Port        int                          `yaml:"port" json:"port"`
+	DataDir     string                       `yaml:"data_dir" json:"data_dir"`
+	SkillsDir   string                       `yaml:"skills_dir" json:"skills_dir"`
+	GitdSocket  string                       `yaml:"gitd_socket" json:"gitd_socket"`
+	Concurrency Concurrency                  `yaml:"concurrency" json:"concurrency"`
+	Models      map[string]map[string]string `yaml:"models" json:"models"` // backend -> tier -> model
+	// Efforts is backend -> tier -> reasoning effort; empty uses the CLI default.
+	Efforts      map[string]map[string]string `yaml:"efforts" json:"efforts"`
 	Retention    Retention                    `yaml:"retention" json:"retention"`
 	PreviewPorts PortRange                    `yaml:"preview_ports" json:"preview_ports"`
 	StallMinutes int                          `yaml:"stall_minutes" json:"stall_minutes"`
@@ -60,6 +64,7 @@ func DefaultSettings() Settings {
 			"claude": {"small": "haiku", "mid": "sonnet", "strong": "opus"},
 			"codex":  {},
 		},
+		Efforts:      map[string]map[string]string{"claude": {}, "codex": {}},
 		Retention:    Retention{RunsDays: 90, EventsDays: 30, SignaturesDays: 180, WorktreeHours: 24},
 		PreviewPorts: PortRange{From: 4100, To: 4199},
 		StallMinutes: 10,
@@ -77,6 +82,55 @@ func (s Settings) Model(backend, tier string) string {
 	return s.Models[backend][tier]
 }
 
+// ModelTiers are the tiers roles name; settings map each to a model and an effort.
+var ModelTiers = []string{"small", "mid", "strong"}
+
+// EffortLevels lists the effort values each CLI accepts: claude --effort and
+// codex -c model_reasoning_effort. Codex models may support only some of them.
+var EffortLevels = map[string][]string{
+	"claude": {"low", "medium", "high", "xhigh", "max"},
+	"codex":  {"minimal", "low", "medium", "high", "xhigh"},
+}
+
+// CheckEffort reports whether effort is accepted by backend. Empty is valid
+// (the CLI default). Backends without a list (fake) accept any value.
+func CheckEffort(backend, effort string) error {
+	levels, ok := EffortLevels[backend]
+	if effort == "" || !ok || slices.Contains(levels, effort) {
+		return nil
+	}
+	return fmt.Errorf("%s does not accept effort %q (use one of %s)", backend, effort, strings.Join(levels, ", "))
+}
+
+// Effort is the reasoning effort for a role: the role's own override when
+// the backend running it accepts it (a card may move a role to another
+// backend), else the tier's setting, else "" (CLI default).
+func (s Settings) Effort(backend, tier, roleEffort string) string {
+	if roleEffort != "" && CheckEffort(backend, roleEffort) == nil {
+		return roleEffort
+	}
+	return s.Efforts[backend][tier]
+}
+
+// Validate checks the model and effort grids: known tiers and accepted efforts.
+func (s Settings) Validate() error {
+	for name, grid := range map[string]map[string]map[string]string{"models": s.Models, "efforts": s.Efforts} {
+		for b, tiers := range grid {
+			for t, v := range tiers {
+				if !slices.Contains(ModelTiers, t) {
+					return fmt.Errorf("%s.%s: unknown tier %s", name, b, t)
+				}
+				if name == "efforts" {
+					if err := CheckEffort(b, v); err != nil {
+						return fmt.Errorf("efforts.%s.%s: %w", b, t, err)
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // LoadSettings reads settings.yaml, creating it with defaults if missing.
 func LoadSettings(path string) (Settings, error) {
 	s := DefaultSettings()
@@ -92,6 +146,15 @@ func LoadSettings(path string) (Settings, error) {
 	}
 	if s.Network.Exposed && s.Network.Password == "" {
 		return s, fmt.Errorf("settings.yaml: network.exposed needs network.password")
+	}
+	if s.Models == nil {
+		s.Models = map[string]map[string]string{}
+	}
+	if s.Efforts == nil {
+		s.Efforts = map[string]map[string]string{}
+	}
+	if err := s.Validate(); err != nil {
+		return s, fmt.Errorf("settings.yaml: %w", err)
 	}
 	return s, nil
 }

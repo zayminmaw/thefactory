@@ -1,5 +1,5 @@
 // Package workspace manages each project's clone and the per-card worktrees
-// (SPEC.md › Worktrees, skills and CLI adapters). All git and file changes
+// (docs/workspace.md). All git and file changes
 // inside a project run as the agent user through sandbox.Runner.
 package workspace
 

@@ -90,6 +90,18 @@ func serve(args []string) error {
 	fake := fs.Bool("fake-backends", os.Getenv("FACTORY_FAKE_BACKENDS") == "1", "use scripted fake backends (testing)")
 	fs.Parse(args)
 
+	// Git and agents run with other working directories, so relative paths
+	// (e.g. -data ./.dev-data) must be resolved once, here.
+	for _, p := range []*string{dataDir, skillsDir, smoke, gitdDir, settingsPath} {
+		if *p != "" {
+			abs, err := filepath.Abs(*p)
+			if err != nil {
+				return fmt.Errorf("resolve %s: %w", *p, err)
+			}
+			*p = abs
+		}
+	}
+
 	if *settingsPath == "" {
 		*settingsPath = filepath.Join(*dataDir, "settings.yaml")
 	}
