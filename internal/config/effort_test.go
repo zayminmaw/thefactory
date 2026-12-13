@@ -63,3 +63,28 @@ func TestProjectRejectsBadPattern(t *testing.T) {
 		t.Fatalf("valid patterns rejected: %v", err)
 	}
 }
+
+func TestCheckAccounts(t *testing.T) {
+	for _, tc := range []struct {
+		a  BackendAccounts
+		ok bool
+	}{
+		{BackendAccounts{Names: []string{"work", "personal-2"}, Active: "work"}, true},
+		{BackendAccounts{Names: []string{"work"}}, true},
+		{BackendAccounts{Names: []string{"work"}, Active: "default"}, true},
+		{BackendAccounts{Names: []string{"default"}}, false},
+		{BackendAccounts{Names: []string{"Work"}}, false},
+		{BackendAccounts{Names: []string{"../x"}}, false},
+		{BackendAccounts{Names: []string{"-x"}}, false},
+		{BackendAccounts{Names: []string{"a", "a"}}, false},
+		{BackendAccounts{Names: []string{"a"}, Active: "b"}, false},
+	} {
+		if err := CheckAccounts(tc.a); (err == nil) != tc.ok {
+			t.Errorf("CheckAccounts(%+v) = %v, want ok=%v", tc.a, err, tc.ok)
+		}
+	}
+	s := DefaultSettings()
+	if s.Account("claude") != DefaultAccount {
+		t.Fatal("no accounts should mean the default account")
+	}
+}

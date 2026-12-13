@@ -79,6 +79,10 @@ func (e *Engine) RefreshBackends(ctx context.Context) {
 			defer wg.Done()
 			st, _ := b.Status(ctx)
 			e.mu.Lock()
+			if st.Account != "" && st.Account != e.Settings.Account(name) {
+				e.mu.Unlock() // the account was switched while this check ran
+				return
+			}
 			bs := e.bstate[name]
 			bs.status = st
 			bs.checkedAt = time.Now()
@@ -108,6 +112,10 @@ type BackendView struct {
 	Limit            int    `json:"limit"`
 	RateLimitedUntil int64  `json:"rate_limited_until,omitempty"`
 	CheckedAt        int64  `json:"checked_at,omitempty"`
+	Account          string `json:"account"` // active account: a name from settings, or "default"
+	// SignIn is the vendor sign-in command for the active account, for the
+	// user to run in their own terminal; nil when the backend has none.
+	SignIn *SignInView `json:"sign_in,omitempty"`
 }
 
 func (e *Engine) BackendStatuses() []BackendView {
@@ -115,7 +123,8 @@ func (e *Engine) BackendStatuses() []BackendView {
 	defer e.mu.Unlock()
 	var out []BackendView
 	for name, st := range e.bstate {
-		v := BackendView{Name: name, Version: st.status.Version, Detail: st.status.Detail, Limit: e.Settings.Concurrency.PerBackend, Enabled: e.Settings.BackendEnabled(name)}
+		v := BackendView{Name: name, Version: st.status.Version, Detail: st.status.Detail, Limit: e.Settings.Concurrency.PerBackend,
+			Enabled: e.Settings.BackendEnabled(name), Account: e.Settings.Account(name), SignIn: e.signInView(name)}
 		for _, s := range e.running {
 			for _, b := range s.backends {
 				if b == name {

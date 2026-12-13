@@ -652,9 +652,11 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * @description WebSocket. Runs one fixed sign-in command in a PTY as the agent user:
-         *     cmd=claude-login (claude, then /login), claude-setup-token, codex-login
-         *     (codex login --device-auth). Output is never logged or stored.
+         * @description WebSocket. The board's fallback to the command in Backend.sign_in: runs
+         *     that backend's sign-in for its active account in a PTY as the agent
+         *     user: cmd=claude-login (claude auth login) or codex-login (codex login
+         *     --device-auth). One terminal at a time; opening another stops the
+         *     first. Output is never logged or stored.
          */
         get: operations["terminal"];
         put?: never;
@@ -999,6 +1001,15 @@ export interface components {
         };
         Backend: {
             name: string;
+            /** @description Active account: a name from Settings.accounts, or default (the CLI's own folder). */
+            account: string;
+            /** @description The vendor's sign-in for the active account, for the user to run in their own terminal. Absent for backends with nothing to sign in to. */
+            sign_in?: {
+                /** @description The /api/terminal cmd value for the same sign-in. */
+                key: string;
+                /** @description Shell command: docker compose exec as the agent user in the container, plain on the host. */
+                command: string;
+            };
             /** @enum {string} */
             state: "ready" | "busy" | "rate_limited" | "signed_out" | "not_installed" | "disabled";
             /** @description False when the user turned this backend off; no run starts on it. */
@@ -1018,6 +1029,10 @@ export interface components {
         };
         Settings: {
             port: number;
+            /** @description backend -> named sign-ins besides the CLI's own (default) one, and the active one. Each lives in its own config folder (~/.claude-<name>, ~/.codex-<name>); the factory only points the CLI at it. */
+            accounts: {
+                [key: string]: components["schemas"]["BackendAccounts"];
+            };
             /** @description Model tiers roles name; models and efforts are keyed by these. */
             tiers: string[];
             /** @description backend -> effort values its CLI accepts. Backends missing here accept any value. */
@@ -1074,6 +1089,16 @@ export interface components {
             stall_minutes?: number;
             /** @description Replaces the list of turned-off backends. Roles set to one fall back to an enabled backend; runs already going finish. */
             disabled_backends?: string[];
+            /** @description Replaces the accounts of each backend present. Switching the active account re-checks sign-in; runs already going keep their account. */
+            accounts?: {
+                [key: string]: components["schemas"]["BackendAccounts"];
+            };
+        };
+        BackendAccounts: {
+            /** @description Named accounts; default is reserved. */
+            names: string[];
+            /** @description A name from names, or default. */
+            active: string;
         };
         Setup: {
             project: components["schemas"]["Project"];
@@ -2237,7 +2262,7 @@ export interface operations {
     terminal: {
         parameters: {
             query: {
-                cmd: "claude-login" | "claude-setup-token" | "codex-login";
+                cmd: "claude-login" | "codex-login";
             };
             header?: never;
             path?: never;

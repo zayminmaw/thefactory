@@ -24,11 +24,18 @@ type Claude struct {
 	// APIKey reports that ANTHROPIC_API_KEY is configured; only then may
 	// --bare and --max-budget-usd be used.
 	APIKey bool
+	accountHolder
 }
 
 func (c *Claude) Name() string { return "claude" }
 
 func (c *Claude) bin() string { return cmp.Or(c.Bin, "claude") }
+
+func (c *Claude) accountEnv() []string { return AccountEnv("claude", c.account(), c.Runner.Home()) }
+
+func (c *Claude) SignIn() (SignIn, bool) {
+	return SignIn{Key: "claude-login", Argv: []string{c.bin(), "auth", "login"}, Env: c.accountEnv()}, true
+}
 
 // Read-only tools (no writes, no shell).
 var claudeReadTools = []string{"Read", "Glob", "Grep"}
@@ -82,7 +89,7 @@ func (c *Claude) Args(spec RunSpec) []string {
 }
 
 func (c *Claude) Run(ctx context.Context, spec RunSpec) (<-chan Event, error) {
-	env := append([]string{"DISABLE_AUTOUPDATER=1"}, spec.Env...)
+	env := append(append([]string{"DISABLE_AUTOUPDATER=1"}, c.accountEnv()...), spec.Env...)
 	return runProcess(ctx, c.Runner, spec.Worktree, env, nil, spec.MaxTurns, &claudeParser{msgIDs: map[string]bool{}}, c.bin(), c.Args(spec)...)
 }
 
@@ -255,7 +262,8 @@ func contentText(c json.RawMessage) string {
 // Status runs `claude --version` and `claude auth status`. Only the
 // loggedIn and authMethod fields are read; nothing else is kept.
 func (c *Claude) Status(ctx context.Context) (Status, error) {
-	st := Status{Name: "claude"}
+	st := Status{Name: "claude", Account: c.account()}
+	env := AccountEnv("claude", st.Account, c.Runner.Home())
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	out, code, err := c.Runner.Run(ctx, "/", nil, 30*time.Second, nil, c.bin(), "--version")
@@ -269,7 +277,7 @@ func (c *Claude) Status(ctx context.Context) (Status, error) {
 	}
 	st.Installed = true
 	st.Version = strings.TrimSpace(strings.Split(out, "(")[0])
-	out, _, serr := c.Runner.Run(ctx, "/", nil, 30*time.Second, nil, c.bin(), "auth", "status")
+	out, _, serr := c.Runner.Run(ctx, "/", env, 30*time.Second, nil, c.bin(), "auth", "status")
 	if serr != nil {
 		st.Detail = "could not check sign-in: " + serr.Error()
 		return st, nil

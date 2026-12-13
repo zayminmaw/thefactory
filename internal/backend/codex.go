@@ -19,11 +19,18 @@ type Codex struct {
 	// Bypass turns off Codex's own sandbox for edit+bash roles, for use
 	// inside the factory container where the container is the sandbox.
 	Bypass bool
+	accountHolder
 }
 
 func (c *Codex) Name() string { return "codex" }
 
 func (c *Codex) bin() string { return cmp.Or(c.Bin, "codex") }
+
+func (c *Codex) accountEnv() []string { return AccountEnv("codex", c.account(), c.Runner.Home()) }
+
+func (c *Codex) SignIn() (SignIn, bool) {
+	return SignIn{Key: "codex-login", Argv: []string{c.bin(), "login", "--device-auth"}, Env: c.accountEnv()}, true
+}
 
 // Args builds the command line; schemaPath and lastMsgPath are files in the
 // run directory. Exported for adapter tests.
@@ -63,6 +70,10 @@ func (c *Codex) Args(spec RunSpec, schemaPath, lastMsgPath string) []string {
 }
 
 func (c *Codex) Run(ctx context.Context, spec RunSpec) (<-chan Event, error) {
+	acct := c.accountEnv()
+	if err := makeAccountDir(ctx, c.Runner, acct); err != nil {
+		return nil, err
+	}
 	var schemaPath string
 	if len(spec.OutputSchema) > 0 {
 		dir := spec.Worktree
@@ -74,7 +85,7 @@ func (c *Codex) Run(ctx context.Context, spec RunSpec) (<-chan Event, error) {
 			return nil, err
 		}
 	}
-	return runProcess(ctx, c.Runner, spec.Worktree, spec.Env, nil, spec.MaxTurns, &codexParser{structured: schemaPath != ""}, c.bin(), c.Args(spec, schemaPath, "")...)
+	return runProcess(ctx, c.Runner, spec.Worktree, append(acct, spec.Env...), nil, spec.MaxTurns, &codexParser{structured: schemaPath != ""}, c.bin(), c.Args(spec, schemaPath, "")...)
 }
 
 // strictSchema adds additionalProperties:false to every object, which the
@@ -232,7 +243,8 @@ func (p *codexParser) Finish(exitCode int, stderr string) Result {
 }
 
 func (c *Codex) Status(ctx context.Context) (Status, error) {
-	st := Status{Name: "codex"}
+	st := Status{Name: "codex", Account: c.account()}
+	env := AccountEnv("codex", st.Account, c.Runner.Home())
 	out, code, err := c.Runner.Run(ctx, "/", nil, 30*time.Second, nil, c.bin(), "--version")
 	if err != nil || code != 0 {
 		st.Detail = "codex CLI not installed"
@@ -240,7 +252,11 @@ func (c *Codex) Status(ctx context.Context) (Status, error) {
 	}
 	st.Installed = true
 	st.Version = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), "codex-cli"))
-	out, code, serr := c.Runner.Run(ctx, "/", nil, 30*time.Second, nil, c.bin(), "login", "status")
+	if err := makeAccountDir(ctx, c.Runner, env); err != nil {
+		st.Detail = err.Error()
+		return st, nil
+	}
+	out, code, serr := c.Runner.Run(ctx, "/", env, 30*time.Second, nil, c.bin(), "login", "status")
 	if serr != nil {
 		st.Detail = "could not check sign-in: " + serr.Error()
 		return st, nil

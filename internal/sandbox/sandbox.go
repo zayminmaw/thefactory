@@ -9,6 +9,7 @@ package sandbox
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -56,15 +57,21 @@ func (r *Runner) Command(dir string, env []string, name string, args ...string) 
 	return cmd
 }
 
+// Home is the HOME the agent CLIs run with: the agent user's home when
+// sandboxed, else the current user's.
+func (r *Runner) Home() string {
+	if r.Sandboxed() {
+		return cmp.Or(r.AgentHome, "/home/"+r.AgentUser)
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
 func baseEnv(r *Runner) []string {
 	// GIT_EDITOR=true keeps rebase/merge/commit from waiting on an editor.
 	env := []string{"LANG=C.UTF-8", "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}
 	if r.Sandboxed() {
-		home := r.AgentHome
-		if home == "" {
-			home = "/home/" + r.AgentUser
-		}
-		env = append(env, "HOME="+home, "USER="+r.AgentUser, "PATH="+os.Getenv("PATH"))
+		env = append(env, "HOME="+r.Home(), "USER="+r.AgentUser, "PATH="+os.Getenv("PATH"))
 	}
 	return env
 }

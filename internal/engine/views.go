@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -153,6 +154,8 @@ type SettingsPatch struct {
 	StallMinutes *int                         `json:"stall_minutes"`
 	// DisabledBackends replaces the list of turned-off backends when present.
 	DisabledBackends *[]string `json:"disabled_backends"`
+	// Accounts replaces the account list and active account of each backend present.
+	Accounts map[string]config.BackendAccounts `json:"accounts"`
 }
 
 func (e *Engine) PatchSettings(p SettingsPatch) (config.Settings, error) {
@@ -194,6 +197,26 @@ func (e *Engine) PatchSettings(p SettingsPatch) (config.Settings, error) {
 		slices.Sort(off)
 		s.DisabledBackends = off
 	}
+	if p.Accounts != nil {
+		acc := maps.Clone(s.Accounts)
+		if acc == nil {
+			acc = map[string]config.BackendAccounts{}
+		}
+		for b, a := range p.Accounts {
+			if _, ok := e.Backends[b]; !ok {
+				return s, invalid("unknown backend %s", b)
+			}
+			if err := config.CheckAccounts(a); err != nil {
+				return s, invalid("accounts.%s: %s", b, err)
+			}
+			if a.Active == config.DefaultAccount {
+				a.Active = ""
+			}
+			a.Names = slices.Clone(a.Names)
+			acc[b] = a
+		}
+		s.Accounts = acc
+	}
 	if p.StallMinutes != nil {
 		if *p.StallMinutes < 1 {
 			return s, invalid("stall_minutes must be at least 1")
@@ -205,7 +228,14 @@ func (e *Engine) PatchSettings(p SettingsPatch) (config.Settings, error) {
 			return s, err
 		}
 	}
+	prev := map[string]string{}
+	for name := range e.Backends {
+		prev[name] = e.Settings.Account(name)
+	}
 	e.Settings = s
+	if changed := e.applyAccounts(prev); len(changed) > 0 {
+		go e.RefreshBackends(e.life)
+	}
 	return s, nil
 }
 

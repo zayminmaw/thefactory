@@ -19,7 +19,7 @@ flowchart TB
   GIT -->|git push branches| ORIGIN["User's local repo / remote"]
 ```
 
-Agents never hold the push key and cannot read the database; they call the model APIs through the official CLIs and commit only inside their worktree. The CLIs' sign-in files live in the `agent` user's home volume, which only the CLIs themselves read.
+Agents never hold the push key and cannot read the database; they call the model APIs through the official CLIs and commit only inside their worktree. The CLIs' sign-in files live in the `agent` user's home volume, which only the CLIs themselves read. Each named account is a separate CLI config folder there (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`); the factory picks one by setting the variable.
 
 ## Stack recommendation: Go backend, React frontend
 

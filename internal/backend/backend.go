@@ -77,6 +77,7 @@ type Result struct {
 
 type Status struct {
 	Name        string `json:"name"`
+	Account     string `json:"account"` // the account checked (named, or "default")
 	Installed   bool   `json:"installed"`
 	Version     string `json:"version"`
 	SignedIn    bool   `json:"signed_in"`

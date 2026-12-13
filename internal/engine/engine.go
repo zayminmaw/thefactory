@@ -102,7 +102,31 @@ func New(st *store.Store, b *bus.Bus, s config.Settings, backends map[string]bac
 	for name := range backends {
 		e.bstate[name] = &backendState{}
 	}
+	e.applyAccounts(nil)
 	return e
+}
+
+// applyAccounts hands each backend its active account from settings. A
+// backend whose account changed from prev is marked unchecked until the
+// next status check, and its rate limit (which belonged to the old
+// account) is cleared. Callers hold e.mu, or own e exclusively.
+func (e *Engine) applyAccounts(prev map[string]string) []string {
+	var changed []string
+	for name, b := range e.Backends {
+		acct := e.Settings.Account(name)
+		if u, ok := b.(backend.AccountUser); ok {
+			u.SetAccount(acct)
+		}
+		if old, ok := prev[name]; ok && old != acct {
+			changed = append(changed, name)
+			if st := e.bstate[name]; st != nil {
+				st.status = backend.Status{Name: name, Account: acct, Installed: st.status.Installed, Version: st.status.Version,
+					Detail: "checking sign-in for account " + acct}
+				st.rateLimitUntil = time.Time{}
+			}
+		}
+	}
+	return changed
 }
 
 // Wake nudges the scheduler.

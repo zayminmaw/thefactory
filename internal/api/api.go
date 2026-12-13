@@ -607,7 +607,16 @@ func (s *Server) settingsView() map[string]any {
 	if off == nil {
 		off = []string{}
 	}
-	return map[string]any{"port": st.Port, "concurrency": st.Concurrency, "models": st.Models, "efforts": st.Efforts,
+	accounts := map[string]config.BackendAccounts{}
+	for name := range s.E.Backends {
+		a := st.Accounts[name]
+		if a.Names == nil {
+			a.Names = []string{}
+		}
+		a.Active = st.Account(name)
+		accounts[name] = a
+	}
+	return map[string]any{"accounts": accounts, "port": st.Port, "concurrency": st.Concurrency, "models": st.Models, "efforts": st.Efforts,
 		"tiers": config.ModelTiers, "effort_levels": config.EffortLevels, "retention": st.Retention,
 		"preview_ports": st.PreviewPorts, "stall_minutes": st.StallMinutes, "docker_socket": st.DockerSocket, "exposed": st.Network.Exposed,
 		"disabled_backends": off}

@@ -12,6 +12,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/creack/pty"
 
+	"thefactory/internal/backend"
 	"thefactory/internal/sandbox"
 )
 
@@ -19,41 +20,88 @@ import (
 // escalating. A variable so tests can shorten it.
 var TerminalGrace = 5 * time.Second
 
-// Terminal runs one of a fixed set of vendor sign-in commands in a PTY as
-// the agent user and bridges it to xterm.js over a WebSocket. The factory
-// only relays bytes: it never logs, stores or parses the session, so the
-// credentials the CLI writes stay in the CLI's own folder.
+// Terminal runs a vendor sign-in command in a PTY as the agent user and
+// bridges it to xterm.js over a WebSocket. The factory only relays bytes: it
+// never logs, stores or parses the session, so the credentials the CLI
+// writes stay in the CLI's own folder. One terminal runs at a time; opening
+// another stops the first.
 type Terminal struct {
 	Runner *sandbox.Runner
-	// Commands maps the ?cmd= value to argv.
-	Commands map[string][]string
-	mu       sync.Mutex
-	active   bool
+	// Lookup maps the ?cmd= value to argv and env (the active account's
+	// config folder), read when the terminal opens.
+	Lookup func(cmd string) (argv, env []string, ok bool)
+	// OnExit runs after a session ends, to re-check sign-in.
+	OnExit func()
+	mu     sync.Mutex
+	active *termSession
 }
 
-func DefaultTerminalCommands(claudeBin, codexBin string) map[string][]string {
-	return map[string][]string{
-		"claude-login":       {claudeBin, "auth", "login"},
-		"claude-setup-token": {claudeBin, "setup-token"},
-		"codex-login":        {codexBin, "login", "--device-auth"},
+type termSession struct {
+	stop context.CancelFunc
+	done chan struct{}
+}
+
+// BackendSignIns looks sign-in commands up from the backends' active accounts.
+func BackendSignIns(backs map[string]backend.Backend) func(string) ([]string, []string, bool) {
+	return func(cmd string) ([]string, []string, bool) {
+		for _, b := range backs {
+			if u, ok := b.(backend.AccountUser); ok {
+				if si, ok := u.SignIn(); ok && si.Key == cmd {
+					return si.Argv, si.Env, true
+				}
+			}
+		}
+		return nil, nil, false
+	}
+}
+
+// takeOver stops the open session, if any, waits for its CLI to exit, and
+// registers a new one. It fails only if the old session will not stop.
+func (t *Terminal) takeOver(stop context.CancelFunc) (*termSession, bool) {
+	deadline := time.After(3*TerminalGrace + 2*time.Second)
+	for {
+		t.mu.Lock()
+		prev := t.active
+		if prev == nil {
+			s := &termSession{stop: stop, done: make(chan struct{})}
+			t.active = s
+			t.mu.Unlock()
+			return s, true
+		}
+		t.mu.Unlock()
+		prev.stop()
+		select {
+		case <-prev.done:
+		case <-deadline:
+			return nil, false
+		}
 	}
 }
 
 func (t *Terminal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	argv, ok := t.Commands[r.URL.Query().Get("cmd")]
+	argv, env, ok := t.Lookup(r.URL.Query().Get("cmd"))
 	if !ok {
 		writeErr(w, 400, "unknown cmd")
 		return
 	}
-	t.mu.Lock()
-	if t.active {
-		t.mu.Unlock()
-		writeErr(w, 409, "a sign-in terminal is already open")
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	sess, ok := t.takeOver(cancel)
+	if !ok {
+		writeErr(w, 409, "the previous sign-in terminal did not stop")
 		return
 	}
-	t.active = true
-	t.mu.Unlock()
-	defer func() { t.mu.Lock(); t.active = false; t.mu.Unlock() }()
+	defer func() {
+		t.mu.Lock()
+		if t.active == sess {
+			t.active = nil
+		}
+		t.mu.Unlock()
+		close(sess.done)
+		if t.OnExit != nil {
+			t.OnExit()
+		}
+	}()
 
 	// Accept checks that Origin matches Host, refusing cross-site sockets.
 	c, err := websocket.Accept(w, r, nil)
@@ -61,10 +109,8 @@ func (t *Terminal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.CloseNow()
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
 
-	cmd := t.Runner.Command(os.TempDir(), []string{"TERM=xterm-256color", "COLORTERM=truecolor"}, argv[0], argv[1:]...)
+	cmd := t.Runner.Command(os.TempDir(), append([]string{"TERM=xterm-256color", "COLORTERM=truecolor"}, env...), argv[0], argv[1:]...)
 	cmd.SysProcAttr = nil // pty.Start sets up the session itself
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 100, Rows: 30})
 	if err != nil {

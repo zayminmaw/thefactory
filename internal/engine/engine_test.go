@@ -625,3 +625,62 @@ func TestRunFailsWhenResetFails(t *testing.T) {
 		t.Fatalf("Run with a closed store: err=%v ctx=%v, want an immediate error", err, ctx.Err())
 	}
 }
+
+// Switching a backend's account hands it to the adapter, marks the backend
+// unchecked (so nothing starts on an account that may be signed out) until
+// the re-check, and clears a rate limit that belonged to the old account.
+func TestAccountSwitch(t *testing.T) {
+	h := newHarness(t, nil)
+	h.waitFor("backends checked", func() bool { return h.e.backendUsable("claude") })
+	h.e.markRateLimited("claude", time.Now().Add(time.Hour))
+	if _, err := h.e.PatchSettings(SettingsPatch{Accounts: map[string]config.BackendAccounts{"claude": {Names: []string{"work"}, Active: "work"}}}); err != nil {
+		t.Fatal(err)
+	}
+	h.e.mu.Lock()
+	rl := h.e.bstate["claude"].rateLimitUntil
+	h.e.mu.Unlock()
+	if !rl.IsZero() {
+		t.Fatal("rate limit of the old account kept")
+	}
+	h.waitFor("re-checked on the new account", func() bool {
+		for _, v := range h.e.BackendStatuses() {
+			if v.Name == "claude" && v.Account == "work" && v.State == "ready" {
+				return true
+			}
+		}
+		return false
+	})
+	for _, bad := range []config.BackendAccounts{{Names: []string{"default"}}, {Names: []string{"a"}, Active: "b"}} {
+		if _, err := h.e.PatchSettings(SettingsPatch{Accounts: map[string]config.BackendAccounts{"claude": bad}}); err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+	if _, err := h.e.PatchSettings(SettingsPatch{Accounts: map[string]config.BackendAccounts{"gpt": {}}}); err == nil {
+		t.Fatal("unknown backend accepted")
+	}
+	h.e.PatchSettings(SettingsPatch{Accounts: map[string]config.BackendAccounts{"claude": {Names: []string{"work"}, Active: "default"}}})
+	if a := h.e.Settings.Account("claude"); a != "default" {
+		t.Fatalf("account = %s", a)
+	}
+}
+
+// The sign-in command goes through docker compose exec as the agent user in
+// the container, and runs plain on the host.
+func TestSignInView(t *testing.T) {
+	c := &backend.Claude{Bin: "claude", Runner: &sandbox.Runner{AgentUser: "agent", AgentHome: "/home/agent"}}
+	c.SetAccount("work")
+	e := &Engine{Backends: map[string]backend.Backend{"claude": c, "fake": &backend.Fake{BackendName: "fake"}}, Runner: c.Runner}
+	got := e.signInView("claude")
+	want := "docker compose exec -u agent -e CLAUDE_CONFIG_DIR=/home/agent/.claude-work factory claude auth login"
+	if got == nil || got.Command != want || got.Key != "claude-login" {
+		t.Fatalf("container: %+v", got)
+	}
+	host := &backend.Codex{Bin: "/opt/my tools/codex", Runner: &sandbox.Runner{}}
+	e = &Engine{Backends: map[string]backend.Backend{"codex": host}, Runner: host.Runner}
+	if got := e.signInView("codex"); got == nil || got.Command != "'/opt/my tools/codex' login --device-auth" {
+		t.Fatalf("host: %+v", got)
+	}
+	if e := (&Engine{Backends: map[string]backend.Backend{"fake": &backend.Fake{}}}); e.signInView("fake") != nil {
+		t.Fatal("fake backend has no sign-in")
+	}
+}

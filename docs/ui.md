@@ -22,7 +22,7 @@ A banner under the page shows when the project is cloning, onboarding or in erro
 | Needs you inbox | A queue of open gates, oldest first: kind, card key and title, and a one-line reason (headline plus the telling error line; the full log is folded). The detail shows the decision bar (note and buttons) above the evidence for that gate | Approve, reject with a note, hand a hint back (`j/k`, `a`) |
 | Ideas | A chat with the Ticket Writer, with example prompts when empty; draft cards appear in a side panel as they are written | Edit drafts, send to To do |
 | Project setup | Repository facts, baseline CI result and log, hooks found, editable setup files, onboarding scan results | Save, run baseline again, approve setup |
-| Agents and settings | A card per backend (state, version, running, sign-in buttons, on/off switch), the sign-in terminal, the tier table (model and effort per backend), concurrency limits, server facts | Open terminal, run check, turn a backend on or off, save settings |
+| Agents and settings | A card per backend (state, version, running, account picker, the sign-in command for the active account with a copy button, on/off switch), the fallback sign-in terminal, the tier table (model and effort per backend), concurrency limits, server facts | Copy the sign-in command, open the terminal, add or switch an account, run check, turn a backend on or off, save settings |
 | Metrics | This week's headline numbers with change vs last week and a 12-week sparkline, the per-week table, and runs per role and backend | — |
 
 Design notes:

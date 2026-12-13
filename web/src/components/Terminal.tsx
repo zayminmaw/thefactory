@@ -3,7 +3,10 @@ import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 
-export type TerminalCmd = "claude-login" | "claude-setup-token" | "codex-login";
+import type { Backend } from "../api/types";
+
+/** The sign-in terminal's ?cmd= value, from Backend.sign_in.key. */
+export type TerminalCmd = NonNullable<Backend["sign_in"]>["key"];
 
 /**
  * Sign-in terminal: xterm.js over the /api/terminal WebSocket. Binary frames
@@ -38,7 +41,9 @@ export function SignInTerminal({ cmd, onExit }: { cmd: TerminalCmd; onExit?: () 
       }
     };
 
+    let opened = false;
     ws.onopen = () => {
+      opened = true;
       setState("open");
       sendResize();
       term.focus();
@@ -49,7 +54,7 @@ export function SignInTerminal({ cmd, onExit }: { cmd: TerminalCmd; onExit?: () 
     };
     ws.onclose = () => {
       setState("closed");
-      term.write("\r\n\x1b[2m[session ended]\x1b[0m\r\n");
+      term.write(opened ? "\r\n\x1b[2m[session ended]\x1b[0m\r\n" : "\x1b[31mCould not open the terminal. Run the command above in your own terminal instead.\x1b[0m\r\n");
       onExit?.();
     };
     const dataSub = term.onData((d) => ws.readyState === WebSocket.OPEN && ws.send(enc.encode(d)));

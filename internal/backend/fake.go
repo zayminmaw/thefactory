@@ -23,12 +23,16 @@ type Fake struct {
 	// Runner, when set, performs the fake agent's file and git changes as
 	// the agent user (container mode).
 	Runner *sandbox.Runner
+	accountHolder
 }
+
+// SignIn: the fake backend has nothing to sign in to.
+func (f *Fake) SignIn() (SignIn, bool) { return SignIn{}, false }
 
 func (f *Fake) Name() string { return f.BackendName }
 
 func (f *Fake) Status(ctx context.Context) (Status, error) {
-	return Status{Name: f.BackendName, Installed: true, Version: "fake", SignedIn: true, Detail: "fake backend"}, nil
+	return Status{Name: f.BackendName, Account: f.account(), Installed: true, Version: "fake", SignedIn: true, Detail: "fake backend"}, nil
 }
 
 func (f *Fake) Check(ctx context.Context, model string) error { return nil }

@@ -37,7 +37,7 @@ The full contract is `api/openapi.yaml`; the board's TypeScript client is genera
 - `GET /api/backends`, `POST /api/backends/{name}/check`
 - `POST /api/ideas` (Ticket Writer chat turn), `GET /api/ideas/{id}`
 - `GET/PUT /api/projects/{id}/setup`, `POST /api/projects/{id}/baseline`, `PUT /api/projects/{id}/columns/{column}/mode`
-- `GET /api/projects/{id}/metrics`, `GET/PATCH /api/settings`, `GET /api/terminal` (WebSocket sign-in terminal)
+- `GET /api/projects/{id}/metrics`, `GET/PATCH /api/settings`, `GET /api/terminal` (WebSocket sign-in terminal, the fallback to the command each backend reports in `sign_in`)
 
 The API refuses requests whose Host is not loopback (DNS rebinding), cross-origin mutations, and non-JSON mutations (CSRF).
 
@@ -78,4 +78,4 @@ hooks:
 
 Path patterns (`risk.high_paths`, `protected_paths`) are doublestar globs. A pattern that does not parse is rejected when `factory.yaml` loads. A card whose worktree holds a `factory.yaml` that cannot be loaded stops in Needs you with the error; it never falls back to defaults. If a malformed pattern reaches the risk rules anyway, it counts as a match, so it raises the tier rather than passing silently.
 
-Factory-wide settings (ports, concurrency, tier-to-model mapping, retention) live in a separate file, `/data/settings.yaml` in the volume, not in the target repo.
+Factory-wide settings (ports, concurrency, tier-to-model mapping, retention, each backend's accounts and the active one) live in a separate file, `/data/settings.yaml` in the volume, not in the target repo.
