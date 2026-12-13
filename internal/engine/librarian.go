@@ -118,7 +118,10 @@ func (e *Engine) stageLibrarian(ctx context.Context, se *stageEnv, gen int64) er
 	if se.card.Hint != "" {
 		sections = append(sections, section{Title: "Human's note on the last proposal", Body: se.card.Hint, Data: true})
 	}
-	before, _ := gitx.Head(ctx, e.Runner, se.wt)
+	before, err := gitx.Head(ctx, e.Runner, se.wt)
+	if err != nil {
+		return err
+	}
 	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleLibrarian, Dir: se.wt,
 		Prompt:   "Propose the smallest memory or skill change that would stop these mistakes from repeating. Edit only .factory/memory/, .factory/skills/, CLAUDE.md or AGENTS.md.",
 		Sections: sections})
@@ -127,17 +130,30 @@ func (e *Engine) stageLibrarian(ctx context.Context, se *stageEnv, gen int64) er
 	}
 	var lo librarianOut
 	res.decode(&lo)
-	gitx.CommitAll(ctx, e.Runner, se.wt, "docs(memory): "+cmp.Or(lo.Title, "librarian proposal"))
-	files, _ := e.filesSince(ctx, se.wt, before)
+	if _, err := gitx.CommitAll(ctx, e.Runner, se.wt, "docs(memory): "+cmp.Or(lo.Title, "librarian proposal")); err != nil {
+		return e.guardStop(ctx, se.card.ID, gen, board.Building, fmt.Errorf("commit the Librarian's proposal: %w", err))
+	}
+	files, err := e.filesSince(ctx, se.wt, before)
+	if err != nil {
+		return err
+	}
 	for _, f := range files {
 		if !(strings.HasPrefix(f, ".factory/memory/") || strings.HasPrefix(f, ".factory/skills/") || f == "CLAUDE.md" || f == "AGENTS.md") {
 			return e.guardStop(ctx, se.card.ID, gen, board.Building, fmt.Errorf("librarian edited %s, outside memory and skills", f))
 		}
 	}
-	diff, _ := e.diffText(ctx, se)
-	ev, _ := json.Marshal(map[string]any{"card": se.card.Key, "rationale": lo.Rationale})
+	diff, err := e.diffText(ctx, se)
+	if err != nil {
+		return err
+	}
+	ev, err := json.Marshal(map[string]any{"card": se.card.Key, "rationale": lo.Rationale})
+	if err != nil {
+		return err
+	}
 	m := &store.MemoryProposal{ProjectID: se.proj.ID, Title: lo.Title, Diff: diff, Evidence: ev}
-	e.Store.CreateMemoryProposal(ctx, m)
+	if err := e.Store.CreateMemoryProposal(ctx, m); err != nil {
+		return err
+	}
 	if _, err := e.saveArtifact(ctx, se.card.ID, res.RunID, "diff", "memory proposal diff", []byte(diff), ""); err != nil {
 		return err
 	}

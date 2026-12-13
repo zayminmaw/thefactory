@@ -236,13 +236,16 @@ func (e *Engine) stageDispatchReady(ctx context.Context, cardID, gen int64) erro
 
 // ---------------------------------------------------------------- Planning
 
-func (e *Engine) baseTopLevel(ctx context.Context, se *stageEnv) map[string]bool {
+// baseTopLevel lists the base branch's top-level entries for the
+// "adds top-level module" risk rule: nil for a repo without commits, an
+// error when git fails (the rule must not silently switch off).
+func (e *Engine) baseTopLevel(ctx context.Context, se *stageEnv) (map[string]bool, error) {
 	if !se.hasCommits {
-		return nil
+		return nil, nil
 	}
 	out, err := e.Runner.Git(ctx, e.WS.RepoPath(se.proj.Name), "ls-tree", "--name-only", se.base())
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	m := map[string]bool{}
 	for _, l := range strings.Split(out, "\n") {
@@ -250,7 +253,7 @@ func (e *Engine) baseTopLevel(ctx context.Context, se *stageEnv) map[string]bool
 			m[l] = true
 		}
 	}
-	return m
+	return m, nil
 }
 
 func renderPlan(c *store.Card, p planOut, tier string, reasons []string) string {
@@ -310,7 +313,11 @@ func (e *Engine) stagePlanning(ctx context.Context, cardID, gen int64) error {
 	}
 	// The card's own tier is a floor (set at creation for setup cards, or
 	// raised by a human); nothing the Planner says can lower it.
-	ruleTier, reasons := risk.EvaluatePlan(se.cfg, plan.Files, e.baseTopLevel(ctx, se))
+	baseTop, err := e.baseTopLevel(ctx, se)
+	if err != nil {
+		return err
+	}
+	ruleTier, reasons := risk.EvaluatePlan(se.cfg, plan.Files, baseTop)
 	tier := board.MaxTier(plan.RiskTier, ruleTier, se.card.RiskTier)
 	md := renderPlan(se.card, plan, tier, reasons)
 	if _, err := e.saveArtifact(ctx, cardID, res.RunID, "plan", "plan.md", []byte(md), ""); err != nil {
@@ -413,8 +420,13 @@ func (e *Engine) runTestAuthor(ctx context.Context, se *stageEnv, gen int64, pla
 		if len(res.Questions) > 0 {
 			return e.askHuman(ctx, se.card.ID, gen, RoleTestAuthor, board.Planning, res.Questions)
 		}
-		gitx.CommitAll(ctx, e.Runner, dir, fmt.Sprintf("%s: contract tests", key))
-		files, _ := e.filesSince(ctx, dir, before)
+		if _, err := gitx.CommitAll(ctx, e.Runner, dir, fmt.Sprintf("%s: contract tests", key)); err != nil {
+			return fmt.Errorf("commit contract tests: %w", err)
+		}
+		files, err := e.filesSince(ctx, dir, before)
+		if err != nil {
+			return err
+		}
 		if len(files) == 0 {
 			feedback = "You did not add any test files."
 			continue
@@ -422,12 +434,18 @@ func (e *Engine) runTestAuthor(ctx context.Context, se *stageEnv, gen int64, pla
 		hashes := map[string]string{}
 		for _, f := range files {
 			b, err := sandbox.ReadFile(dir, filepath.Join(dir, f))
-			if err == nil {
-				hashes[f] = sha(b)
+			if err != nil {
+				return fmt.Errorf("hash contract test %s: %w", f, err)
 			}
+			hashes[f] = sha(b)
 		}
-		// The tests must fail before code exists.
-		passed, log := e.quickTestRun(ctx, se, dir)
+		// The tests must fail before code exists. A run that could not
+		// complete proves nothing either way.
+		passed, log, err := e.quickTestRun(ctx, se, dir)
+		if err != nil {
+			feedback = "The test run could not complete, so the tests were not checked: " + err.Error() + "\n" + ci.Tail(log, 3000)
+			continue
+		}
 		if passed {
 			feedback = "The tests passed before any implementation exists, so they do not test the new behavior. Make them fail now:\n" + ci.Tail(log, 3000)
 			continue
@@ -438,11 +456,16 @@ func (e *Engine) runTestAuthor(ctx context.Context, se *stageEnv, gen int64, pla
 		}
 		if holdout {
 			hdir := e.WS.HoldoutDir(se.proj.Name, key)
-			e.Runner.RemoveAll(ctx, hdir)
+			if err := e.Runner.RemoveAll(ctx, hdir); err != nil {
+				return err
+			}
 			for f := range hashes {
 				b, err := sandbox.ReadFile(dir, filepath.Join(dir, f))
-				if err == nil {
-					e.Runner.WriteFile(ctx, filepath.Join(hdir, f), b)
+				if err != nil {
+					return fmt.Errorf("copy holdout test %s: %w", f, err)
+				}
+				if err := e.Runner.WriteFile(ctx, filepath.Join(hdir, f), b); err != nil {
+					return fmt.Errorf("copy holdout test %s: %w", f, err)
 				}
 			}
 		}
@@ -474,32 +497,46 @@ func (e *Engine) filesSince(ctx context.Context, dir, base string) ([]string, er
 }
 
 // quickTestRun runs the E2E command (against a preview when configured) or
-// the test command, and reports whether it passed.
-func (e *Engine) quickTestRun(ctx context.Context, se *stageEnv, dir string) (bool, string) {
+// the test command and reports whether it passed. err means the run could
+// not complete (setup failed, the preview did not start, a timeout): the
+// result says nothing about the tests.
+func (e *Engine) quickTestRun(ctx context.Context, se *stageEnv, dir string) (passed bool, log string, err error) {
 	cmds := se.cfg.Commands
 	if cmds.Setup != "" {
-		e.Runner.Shell(ctx, dir, nil, 10*time.Minute, cmds.Setup)
+		out, code, err := e.Runner.Shell(ctx, dir, nil, 10*time.Minute, cmds.Setup)
+		if err != nil {
+			return false, out, fmt.Errorf("setup command: %w", err)
+		}
+		if code != 0 {
+			return false, out, fmt.Errorf("setup command exited %d", code)
+		}
 	}
 	if cmds.E2E != "" && se.cfg.Preview.Start != "" {
 		key := previewKey("tests", se.card.ID)
-		port, log, err := e.Previews.Start(ctx, key, dir, se.cfg.Preview.Start, se.cfg.Preview.ReadyURL, nil)
+		port, plog, err := e.Previews.Start(ctx, key, dir, se.cfg.Preview.Start, se.cfg.Preview.ReadyURL, nil)
 		defer e.Previews.Stop(key)
 		if err != nil {
-			return false, "preview failed: " + err.Error() + "\n" + log
+			return false, plog, fmt.Errorf("preview did not start: %w", err)
 		}
 		base := fmt.Sprintf("http://localhost:%d", port)
-		out, code, _ := e.Runner.Shell(ctx, dir, []string{"BASE_URL=" + base, "PLAYWRIGHT_BASE_URL=" + base, "CI=1"}, 10*time.Minute, cmds.E2E)
-		return code == 0, out
+		out, code, err := e.Runner.Shell(ctx, dir, []string{"BASE_URL=" + base, "PLAYWRIGHT_BASE_URL=" + base, "CI=1"}, 10*time.Minute, cmds.E2E)
+		if err != nil {
+			return false, out, fmt.Errorf("e2e command: %w", err)
+		}
+		return code == 0, out, nil
 	}
 	cmd := cmds.E2E
 	if cmd == "" {
 		cmd = cmds.Test
 	}
 	if cmd == "" {
-		return false, "no test command configured"
+		return false, "", errors.New("no test command configured")
 	}
-	out, code, _ := e.Runner.Shell(ctx, dir, []string{"CI=1"}, 10*time.Minute, cmd)
-	return code == 0, out
+	out, code, err := e.Runner.Shell(ctx, dir, []string{"CI=1"}, 10*time.Minute, cmd)
+	if err != nil {
+		return false, out, fmt.Errorf("test command: %w", err)
+	}
+	return code == 0, out, nil
 }
 
 // ---------------------------------------------------------------- Building
@@ -626,8 +663,12 @@ func (e *Engine) stageBuilding(ctx context.Context, cardID, gen int64) error {
 	if len(res.Questions) > 0 {
 		return e.askHuman(ctx, cardID, gen, RoleImplementer, board.Building, res.Questions)
 	}
-	gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: %s", se.card.Key, se.card.Title))
-	e.WS.RunHook(ctx, se.wt, "after_run", se.cfg.Hooks.AfterRun, time.Minute)
+	if _, err := gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: %s", se.card.Key, se.card.Title)); err != nil {
+		return e.guardStop(ctx, cardID, gen, board.Building, fmt.Errorf("commit the Implementer's work: %w", err))
+	}
+	if out, err := e.WS.RunHook(ctx, se.wt, "after_run", se.cfg.Hooks.AfterRun, time.Minute); err != nil {
+		e.note(ctx, cardID, "system", "note", fmt.Sprintf("after_run hook failed (the run continues): %v\n%s", err, ci.Tail(out, 1500)))
+	}
 	cfg, err := e.loadProjectConfig(se.proj, se.wt) // the initializer may have just written factory.yaml
 	if err != nil {
 		return e.guardStop(ctx, cardID, gen, board.Building, err)
@@ -675,7 +716,10 @@ func (e *Engine) ciAndFix(ctx context.Context, se *stageEnv, gen int64, fast boo
 		sig, sample := res.Signature()
 		e.Store.RecordSignature(ctx, se.proj.ID, se.card.ID, 0, sig, sample)
 		notes, _ := e.Store.ListCardNotes(ctx, se.card.ID)
-		diff, _ := e.diffText(ctx, se)
+		diff, err := e.diffText(ctx, se)
+		if err != nil {
+			return err
+		}
 		plan, err := e.planSection(ctx, se.card.ID)
 		if err != nil {
 			return err
@@ -705,7 +749,9 @@ func (e *Engine) ciAndFix(ctx context.Context, se *stageEnv, gen int64, fast boo
 			return e.askHuman(ctx, se.card.ID, gen, RoleFixer, col, ar.Questions)
 		}
 		tries = append(tries, fmt.Sprintf("- Try %d: %s (root cause: %s)", try, fo.Summary, fo.RootCause))
-		gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: fix CI (try %d)", se.card.Key, try))
+		if _, err := gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: fix CI (try %d)", se.card.Key, try)); err != nil {
+			return e.guardStop(ctx, se.card.ID, gen, col, fmt.Errorf("commit the Fixer's work: %w", err))
+		}
 		if err := e.guardChecks(ctx, se); err != nil {
 			return e.guardStop(ctx, se.card.ID, gen, col, err)
 		}
@@ -753,8 +799,15 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 		return err
 	}
 	// The rule check runs again on the real diff; it can only raise the tier.
-	stats, _ := gitx.DiffStats(ctx, e.Runner, se.wt, se.baseOrEmpty(), "HEAD")
-	ruleTier, reasons := risk.Evaluate(se.cfg, risk.DiffInput{Files: stats, BaseTopLevel: e.baseTopLevel(ctx, se), BaseHasCommits: se.hasCommits})
+	stats, err := gitx.DiffStats(ctx, e.Runner, se.wt, se.baseOrEmpty(), "HEAD")
+	if err != nil {
+		return err
+	}
+	baseTop, err := e.baseTopLevel(ctx, se)
+	if err != nil {
+		return err
+	}
+	ruleTier, reasons := risk.Evaluate(se.cfg, risk.DiffInput{Files: stats, BaseTopLevel: baseTop, BaseHasCommits: se.hasCommits})
 	e.updateCard(ctx, cardID, gen, func(c *store.Card) {
 		nt := board.MaxTier(c.RiskTier, ruleTier)
 		if nt != c.RiskTier {
@@ -765,7 +818,10 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 		c.RiskTier = nt
 		se.card.RiskTier = nt
 	})
-	diff, _ := e.diffText(ctx, se)
+	diff, err := e.diffText(ctx, se)
+	if err != nil {
+		return err
+	}
 	ciSummary := ""
 	if a, err := e.Store.LatestArtifact(ctx, cardID, "ci_log"); err == nil {
 		ciSummary = a.Name + ": passed.\n" + ci.Tail(string(a.Blob), 1500)
@@ -904,7 +960,9 @@ func (e *Engine) stageVerifying(ctx context.Context, cardID, gen int64) error {
 		e.updateCard(ctx, cardID, gen, func(c *store.Card) { c.PreviewPort = port })
 		base := fmt.Sprintf("http://localhost:%d", port)
 		rdir := e.reportsDir(se, stamp)
-		if passed, why := e.runE2E(ctx, se, base, rdir); !passed {
+		if passed, why, err := e.runE2E(ctx, se, base, rdir); err != nil {
+			return e.guardStop(ctx, cardID, gen, board.Verifying, err)
+		} else if !passed {
 			return e.sendBack(ctx, cardID, gen, se.cfg, board.Verifying, "E2E tests failed: "+why)
 		}
 		if e.SmokeScript != "" {
@@ -922,7 +980,9 @@ func (e *Engine) stageVerifying(ctx context.Context, cardID, gen int64) error {
 		}
 	} else if se.cfg.Commands.E2E != "" {
 		rdir := e.reportsDir(se, stamp)
-		if passed, why := e.runE2E(ctx, se, "", rdir); !passed {
+		if passed, why, err := e.runE2E(ctx, se, "", rdir); err != nil {
+			return e.guardStop(ctx, cardID, gen, board.Verifying, err)
+		} else if !passed {
 			return e.sendBack(ctx, cardID, gen, se.cfg, board.Verifying, "E2E tests failed: "+why)
 		}
 	}
@@ -939,55 +999,124 @@ func (e *Engine) stageVerifying(ctx context.Context, cardID, gen int64) error {
 	})
 }
 
-func (e *Engine) runE2E(ctx context.Context, se *stageEnv, baseURL, rdir string) (bool, string) {
+// runE2E runs the E2E command. passed/why report the tests; err means the
+// factory could not run them faithfully (holdout tests missing or left
+// behind), which is not the Implementer's fault.
+func (e *Engine) runE2E(ctx context.Context, se *stageEnv, baseURL, rdir string) (passed bool, why string, err error) {
 	cmd := se.cfg.Commands.E2E
 	if cmd == "" {
-		return true, ""
+		return true, "", nil
 	}
 	// Holdout tests are copied in only for this run, then removed.
-	var copied []string
-	hdir := e.WS.HoldoutDir(se.proj.Name, se.card.Key)
-	filepath.WalkDir(hdir, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		rel, _ := filepath.Rel(hdir, p)
-		b, err := sandbox.ReadFile(hdir, p)
-		if err == nil && e.Runner.WriteFile(ctx, filepath.Join(se.wt, rel), b) == nil {
-			copied = append(copied, rel)
-		}
-		return nil
-	})
+	copied, err := e.copyHoldout(ctx, se)
 	defer func() {
-		for _, f := range copied {
-			e.Runner.Git(context.Background(), se.wt, "checkout", "-q", "--", f)
-			if _, err := e.Runner.Git(context.Background(), se.wt, "ls-files", "--error-unmatch", f); err != nil {
-				e.Runner.RemoveAll(context.Background(), filepath.Join(se.wt, f))
-			}
+		if rerr := e.removeHoldout(se, copied); rerr != nil && err == nil {
+			passed, err = false, rerr
 		}
 	}()
-	e.Runner.MkdirAll(ctx, rdir)
+	if err != nil {
+		return false, "", err
+	}
+	if err := e.Runner.MkdirAll(ctx, rdir); err != nil {
+		return false, "", err
+	}
 	if len(se.cfg.Preview.Browsers) > 0 {
 		// Extra browsers install into the shared, cached browsers volume.
 		args := "npx -y playwright install " + strings.Join(se.cfg.Preview.Browsers, " ")
 		if out, code, err := e.Runner.Shell(ctx, se.wt, nil, 15*time.Minute, args); err != nil || code != 0 {
-			return false, "installing browsers failed: " + ci.Tail(out, 2000)
+			return false, "installing browsers failed: " + ci.Tail(out, 2000), nil
 		}
 	}
 	env := []string{"CI=1", "PLAYWRIGHT_HTML_REPORT=" + filepath.Join(rdir, "html"), "PLAYWRIGHT_HTML_OPEN=never"}
 	if baseURL != "" {
 		env = append(env, "BASE_URL="+baseURL, "PLAYWRIGHT_BASE_URL="+baseURL)
 	}
-	out, code, err := e.Runner.Shell(ctx, se.wt, env, 20*time.Minute, cmd)
+	out, code, serr := e.Runner.Shell(ctx, se.wt, env, 20*time.Minute, cmd)
 	e.artifact(ctx, se.card.ID, 0, "playwright_report", "e2e", []byte(out), filepath.Join(rdir, "html"))
-	if err != nil || code != 0 {
-		return false, ci.Excerpt(out, 3000)
+	if serr != nil || code != 0 {
+		return false, ci.Excerpt(out, 3000), nil
 	}
-	return true, ""
+	return true, "", nil
+}
+
+// copyHoldout copies the card's holdout tests into the worktree and returns
+// the paths copied. When the contract-test record is in holdout mode, every
+// recorded file must arrive: a partial copy would let E2E pass without them.
+func (e *Engine) copyHoldout(ctx context.Context, se *stageEnv) ([]string, error) {
+	var copied []string
+	hdir := e.WS.HoldoutDir(se.proj.Name, se.card.Key)
+	err := filepath.WalkDir(hdir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			if p == hdir && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(hdir, p)
+		if err != nil {
+			return err
+		}
+		b, err := sandbox.ReadFile(hdir, p)
+		if err != nil {
+			return err
+		}
+		if err := e.Runner.WriteFile(ctx, filepath.Join(se.wt, rel), b); err != nil {
+			return err
+		}
+		copied = append(copied, rel)
+		return nil
+	})
+	if err != nil {
+		return copied, fmt.Errorf("copy holdout tests: %w", err)
+	}
+	ct, err := e.contractRecord(ctx, se.card.ID)
+	if err != nil {
+		return copied, err
+	}
+	if ct.Mode == "holdout" && !ct.Skipped {
+		for f := range ct.Files {
+			if !slices.Contains(copied, f) {
+				return copied, fmt.Errorf("holdout test %s is missing from %s", f, hdir)
+			}
+		}
+	}
+	return copied, nil
+}
+
+// removeHoldout restores or deletes the copied holdout files so the release
+// commit cannot pick them up, and reports any that remain.
+func (e *Engine) removeHoldout(se *stageEnv, copied []string) error {
+	bg := context.Background()
+	for _, f := range copied {
+		tracked, err := e.Runner.Git(bg, se.wt, "ls-files", "--", f)
+		if err != nil {
+			return fmt.Errorf("remove holdout test %s: %w", f, err)
+		}
+		if tracked != "" {
+			// The branch has its own file at this path: restore it.
+			if _, err := e.Runner.Git(bg, se.wt, "checkout", "-q", "--", f); err != nil {
+				return fmt.Errorf("restore %s after holdout run: %w", f, err)
+			}
+			continue
+		}
+		if err := e.Runner.RemoveAll(bg, filepath.Join(se.wt, f)); err != nil {
+			return fmt.Errorf("remove holdout test %s: %w", f, err)
+		}
+		if _, err := os.Lstat(filepath.Join(se.wt, f)); !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("holdout test %s is still in the worktree", f)
+		}
+	}
+	return nil
 }
 
 func (e *Engine) release(ctx context.Context, se *stageEnv) error {
-	diff, _ := e.diffText(ctx, se)
+	diff, err := e.diffText(ctx, se)
+	if err != nil {
+		return err
+	}
 	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleRelease, Dir: se.wt,
 		Prompt:   "Write one changelog entry (Keep a Changelog style) for this change.",
 		Sections: []section{{Title: "Diff vs base (trimmed)", Body: "```diff\n" + ci.Tail(diff, 15000) + "\n```", Data: true}}})
@@ -1007,7 +1136,9 @@ func (e *Engine) release(ctx context.Context, se *stageEnv) error {
 	if err := e.Runner.WriteFile(ctx, path, []byte(updated)); err != nil {
 		return err
 	}
-	gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: changelog", se.card.Key))
+	if _, err := gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: changelog", se.card.Key)); err != nil {
+		return fmt.Errorf("commit the changelog: %w", err)
+	}
 	e.artifact(ctx, se.card.ID, res.RunID, "changelog", "changelog entry", []byte("### "+ro.Category+"\n- "+ro.Entry), "")
 	return nil
 }
@@ -1140,21 +1271,31 @@ type contractTests struct {
 // outcome, so a missing, unreadable or corrupt record is an error and the
 // lock never silently disappears.
 func (e *Engine) lockedTests(ctx context.Context, cardID int64) (map[string]string, error) {
-	a, err := e.Store.LatestArtifact(ctx, cardID, "contract_tests")
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, errors.New("this card has no contract-test record (it was planned before the factory kept one); move it to To do and back to Ready to re-plan it")
-	}
+	ct, err := e.contractRecord(ctx, cardID)
 	if err != nil {
-		return nil, fmt.Errorf("contract-test record: %w", err)
-	}
-	var ct contractTests
-	if err := json.Unmarshal(a.Blob, &ct); err != nil {
-		return nil, fmt.Errorf("contract-test record: %w", err)
+		return nil, err
 	}
 	if ct.Skipped || ct.Unlocked || ct.Mode == "holdout" {
 		return nil, nil
 	}
 	return ct.Files, nil
+}
+
+// contractRecord reads the card's latest contract-test record, which
+// Planning always writes. A missing, unreadable or corrupt record is an error.
+func (e *Engine) contractRecord(ctx context.Context, cardID int64) (contractTests, error) {
+	var ct contractTests
+	a, err := e.Store.LatestArtifact(ctx, cardID, "contract_tests")
+	if errors.Is(err, store.ErrNotFound) {
+		return ct, errors.New("this card has no contract-test record (it was planned before the factory kept one); move it to To do and back to Ready to re-plan it")
+	}
+	if err != nil {
+		return ct, fmt.Errorf("contract-test record: %w", err)
+	}
+	if err := json.Unmarshal(a.Blob, &ct); err != nil {
+		return ct, fmt.Errorf("contract-test record: %w", err)
+	}
+	return ct, nil
 }
 
 // lockedTestsSection lists contract tests agents must not change.

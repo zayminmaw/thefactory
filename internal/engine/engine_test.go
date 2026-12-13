@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -439,5 +440,62 @@ func TestLockedTestsFailsClosed(t *testing.T) {
 	save(holdout, `{"mode":"holdout","files":{"e2e/a.test.js":"abc"}}`)
 	if files, err := h.e.lockedTests(h.ctx, holdout); err != nil || len(files) != 0 {
 		t.Errorf("holdout: files=%v err=%v", files, err)
+	}
+}
+
+// A test run that cannot complete must be an error, not "the tests fail"
+// (which is what the Test Author is asked to produce).
+func TestQuickTestRunReportsHarnessFailure(t *testing.T) {
+	h := newHarness(t, nil)
+	dir := t.TempDir()
+	se := &stageEnv{card: &store.Card{ID: 1}, cfg: config.DefaultProject()}
+	se.cfg.Commands.Setup, se.cfg.Commands.Test = "exit 3", "true"
+	if _, _, err := h.e.quickTestRun(h.ctx, se, dir); err == nil {
+		t.Error("failing setup: want error")
+	}
+	se.cfg.Commands.Setup, se.cfg.Commands.Test = "", "exit 1"
+	if passed, _, err := h.e.quickTestRun(h.ctx, se, dir); err != nil || passed {
+		t.Errorf("failing tests: passed=%v err=%v, want false, nil", passed, err)
+	}
+	cctx, cancel := context.WithCancel(h.ctx)
+	cancel()
+	if _, _, err := h.e.quickTestRun(cctx, se, dir); err == nil {
+		t.Error("cancelled run: want error")
+	}
+}
+
+// When git refuses to commit the agent's work, the card stops instead of
+// carrying on with uncommitted changes (which skip the protected-path check
+// and are missing from the pushed branch).
+func TestCommitFailureStopsCard(t *testing.T) {
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not found")
+	}
+	bin, flag := t.TempDir(), filepath.Join(t.TempDir(), "fail-commit")
+	shim := "#!/bin/sh\nif [ -f '" + flag + "' ]; then for a in \"$@\"; do if [ \"$a\" = commit ]; then echo 'shim: commit refused' >&2; exit 1; fi; done; fi\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	h := newHarness(t, nil)
+	p := h.project()
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := h.newCard(p, "Add feature")
+	h.waitFor("card stopped", func() bool {
+		col := h.card(c.ID).Column
+		if col == board.Done || col == board.Review || col == board.Verifying {
+			t.Fatalf("card reached %s although every commit failed", col)
+		}
+		return col == board.NeedsYou
+	})
+	g, err := h.e.Store.OpenGateForCard(h.ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(g.Summary+string(g.Payload), "commit refused") {
+		t.Fatalf("gate does not name the commit failure: %+v", g)
 	}
 }

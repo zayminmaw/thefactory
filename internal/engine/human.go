@@ -439,7 +439,9 @@ func (e *Engine) Decide(ctx context.Context, gateID int64, approve bool, d GateD
 func (e *Engine) takeOver(ctx context.Context, c *store.Card, p *store.Project) error {
 	c.Labels = append(c.Labels, "taken-over")
 	if c.WorktreePath != "" {
-		gitx.CommitAll(ctx, e.Runner, c.WorktreePath, c.Key+": work in progress (taken over)")
+		if _, err := gitx.CommitAll(ctx, e.Runner, c.WorktreePath, c.Key+": work in progress (taken over)"); err != nil {
+			return fmt.Errorf("commit work in progress before take-over: %w", err)
+		}
 	}
 	return e.pushCard(ctx, c, p, "taken over by human")
 }

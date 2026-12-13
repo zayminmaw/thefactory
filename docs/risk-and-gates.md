@@ -14,6 +14,8 @@ The tier decides how much the human sees. Final tier = the higher of the Planner
 - **At least medium** if the diff changes more than 10 files or 300 lines, adds a new top-level module, or deletes any test.
 - **Low** otherwise, if the Planner also said low.
 
+Deterministic checks fail closed. If an input to the rules or guards cannot be read, the card stops in Needs you with the error and no gate passes on missing data. Such inputs include the diff stats, the base branch's top-level entries, the contract-test record, a commit of the agent's work and the holdout test copy. A test run that cannot complete (setup fails, the preview does not start, a timeout) never counts as "the contract tests fail before implementation".
+
 ## Gates in Needs you
 
 | Gate | Raised by | Human actions |
