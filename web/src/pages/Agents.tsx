@@ -138,9 +138,9 @@ function SettingsForm({ s }: { s: Settings }) {
   const [perBackend, setPerBackend] = useState(s.concurrency.per_backend);
   const [build, setBuild] = useState(s.concurrency.build);
   const [stall, setStall] = useState(s.stall_minutes);
-  const [models, setModels] = useState<Grid>(() => structuredClone(s.models ?? {}));
-  const [efforts, setEfforts] = useState<Grid>(() => structuredClone(s.efforts ?? {}));
-  const backends = [...new Set([...Object.keys(s.models ?? {}), ...Object.keys(s.effort_levels)])].sort();
+  const [models, setModels] = useState<Grid>(() => structuredClone(s.models));
+  const [efforts, setEfforts] = useState<Grid>(() => structuredClone(s.efforts));
+  const backends = [...new Set([...Object.keys(s.models), ...Object.keys(s.effort_levels)])].sort();
 
   const save = useMutation({
     mutationFn: (body: SettingsPatch) => unwrap(api.PATCH("/api/settings", { body })),
@@ -154,8 +154,8 @@ function SettingsForm({ s }: { s: Settings }) {
   const body: SettingsPatch = {};
   if (perBackend !== s.concurrency.per_backend || build !== s.concurrency.build) body.concurrency = { per_backend: perBackend, build };
   if (stall !== s.stall_minutes) body.stall_minutes = stall;
-  if (JSON.stringify(clean(models)) !== JSON.stringify(clean(s.models ?? {}))) body.models = clean(models);
-  if (JSON.stringify(clean(efforts)) !== JSON.stringify(clean(s.efforts ?? {}))) body.efforts = clean(efforts);
+  if (JSON.stringify(clean(models)) !== JSON.stringify(clean(s.models))) body.models = clean(models);
+  if (JSON.stringify(clean(efforts)) !== JSON.stringify(clean(s.efforts))) body.efforts = clean(efforts);
   const dirty = Object.keys(body).length > 0;
   const clamp = (n: number) => Math.max(1, Math.min(8, Math.round(n) || 1));
   const setCell = (set: (f: (g: Grid) => Grid) => void, b: string, t: string, v: string) => set((g) => ({ ...g, [b]: { ...g[b], [t]: v } }));
@@ -242,8 +242,8 @@ function SettingsForm({ s }: { s: Settings }) {
               setPerBackend(s.concurrency.per_backend);
               setBuild(s.concurrency.build);
               setStall(s.stall_minutes);
-              setModels(structuredClone(s.models ?? {}));
-              setEfforts(structuredClone(s.efforts ?? {}));
+              setModels(structuredClone(s.models));
+              setEfforts(structuredClone(s.efforts));
             }}
           >
             Discard

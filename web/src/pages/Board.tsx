@@ -100,13 +100,13 @@ export function Board() {
 
   const all = cards.data ?? [];
   const byId = useMemo(() => new Map(all.map((c) => [c.id, c])), [all]);
-  const labels = useMemo(() => [...new Set(all.flatMap((c) => c.labels ?? []))].sort(), [all]);
+  const labels = useMemo(() => [...new Set(all.flatMap((c) => c.labels))].sort(), [all]);
   const visible = useMemo(
     () =>
       all.filter(
         (c) =>
           (!tierFilter || (tierFilter === "none" ? c.risk_tier === "" : c.risk_tier === tierFilter)) &&
-          (!labelFilter || (c.labels ?? []).includes(labelFilter)),
+          (!labelFilter || c.labels.includes(labelFilter)),
       ),
     [all, tierFilter, labelFilter],
   );
@@ -625,7 +625,7 @@ export const CardChip = memo(function CardChip({
         </div>
       ) : null}
 
-      {(blocked || card.held_for || card.is_draft || card.merged || card.kind !== "normal" || (card.labels ?? []).length > 0) && (
+      {(blocked || card.held_for || card.is_draft || card.merged || card.kind !== "normal" || card.labels.length > 0) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1">
           {blocked && (
             <Badge tone="warn" title="Waiting on a card that is not Done">
@@ -640,7 +640,7 @@ export const CardChip = memo(function CardChip({
           {card.is_draft && <Badge>Draft</Badge>}
           {card.merged && <Badge tone="ok">Merged</Badge>}
           {card.kind !== "normal" && <Badge tone="accent">{card.kind}</Badge>}
-          {(card.labels ?? []).map((l) => (
+          {card.labels.map((l) => (
             <span key={l} className="text-[11px] text-ink-faint">
               #{l}
             </span>

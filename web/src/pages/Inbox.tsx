@@ -290,7 +290,7 @@ function SetupEvidence({ projectId }: { projectId: number }) {
       <p>
         Baseline: <b className={s.data.baseline_green ? "text-ok" : "text-err"}>{s.data.baseline_green ? "green" : "red"}</b>
         {" · "}
-        {Object.keys(s.data.files ?? {}).length} setup files
+        {Object.keys(s.data.files).length} setup files
         {s.data.hooks_found?.length ? ` · ${s.data.hooks_found.length} hooks found` : ""}
       </p>
       <Link className="font-medium text-accent hover:underline" to={`/p/${projectId}/setup`}>

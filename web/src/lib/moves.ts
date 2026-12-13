@@ -97,7 +97,7 @@ export function positionAt(list: Pick<Card, "position">[], index: number): numbe
 
 /** True when any blocked_by card exists and is not Done. */
 export function isBlocked(card: Pick<Card, "blocked_by">, byId: Map<number, Pick<Card, "column">>) {
-  return (card.blocked_by ?? []).some((id) => {
+  return card.blocked_by.some((id) => {
     const dep = byId.get(id);
     return dep !== undefined && dep.column !== "done";
   });

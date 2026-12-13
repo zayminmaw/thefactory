@@ -33,13 +33,13 @@ function toForm(c: Card): Form {
     description: c.description,
     type: c.type,
     priority: c.priority,
-    labels: (c.labels ?? []).join(", "),
-    blocked_by: c.blocked_by ?? [],
-    acs: (c.acceptance_criteria ?? []).map((a) => ({ key: a.key, given: a.given, when: a.when, then: a.then, locked: a.locked })),
+    labels: c.labels.join(", "),
+    blocked_by: c.blocked_by,
+    acs: c.acceptance_criteria.map((a) => ({ key: a.key, given: a.given, when: a.when, then: a.then, locked: a.locked })),
     test_author: c.test_author ?? null,
     risk_tier: c.risk_tier,
     allow_protected: c.allow_protected,
-    backend_overrides: { ...(c.backend_overrides ?? {}) },
+    backend_overrides: { ...c.backend_overrides },
   };
 }
 
@@ -53,7 +53,7 @@ function diffPatch(card: Card, f: Form): CardPatch {
   if (f.type !== base.type) p.type = f.type;
   if (f.priority !== base.priority) p.priority = f.priority;
   const labels = parseLabels(f.labels);
-  if (!eq(labels, card.labels ?? [])) p.labels = labels;
+  if (!eq(labels, card.labels)) p.labels = labels;
   if (!eq(f.blocked_by, base.blocked_by)) p.blocked_by = f.blocked_by;
   if (!eq(f.acs, base.acs)) p.acceptance_criteria = f.acs.map(({ key, given, when, then }) => ({ key, given, when, then }));
   if (f.test_author !== base.test_author) p.test_author = f.test_author;

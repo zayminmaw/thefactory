@@ -186,7 +186,7 @@ function ReportFiles({ artifact }: { artifact: Artifact }) {
   const c = useArtifact(artifact.id);
   if (c.isPending) return <Loading />;
   if (c.error) return <ErrorNote error={c.error} />;
-  const files = c.data.files ?? [];
+  const files = c.data.files;
   const html = files.find((f) => f === "html/index.html") ?? files.find((f) => f.endsWith("index.html"));
   if (artifact.kind === "smoke") {
     const s = parseSmoke(c.data.content);

@@ -982,7 +982,7 @@ export interface components {
                 };
             };
             /** @description backend -> tier -> reasoning effort, one of the backend's effort_levels. Empty uses the CLI default. */
-            efforts?: {
+            efforts: {
                 [key: string]: {
                     [key: string]: string;
                 };

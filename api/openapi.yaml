@@ -655,7 +655,7 @@ components:
       properties: { ok: { type: boolean }, error: { type: string } }
     Settings:
       type: object
-      required: [port, concurrency, models, tiers, effort_levels, retention, preview_ports, stall_minutes, docker_socket, exposed]
+      required: [port, concurrency, models, efforts, tiers, effort_levels, retention, preview_ports, stall_minutes, docker_socket, exposed]
       properties:
         port: { type: integer }
         tiers: { type: array, description: "Model tiers roles name; models and efforts are keyed by these.", items: { type: string } }
