@@ -98,7 +98,7 @@ func (e *Engine) CreateProject(ctx context.Context, np NewProject) (*store.Proje
 		}
 		return nil, err
 	}
-	if err := e.goBG(func() { e.setupProject(e.life, p.ID) }); err != nil {
+	if err := e.ProjectBackground(p.ID, "setup", func(ctx context.Context) error { e.setupProject(ctx, p.ID); return nil }); err != nil {
 		return nil, err
 	}
 	return p, nil

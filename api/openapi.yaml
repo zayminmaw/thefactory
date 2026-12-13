@@ -49,6 +49,22 @@ paths:
       responses:
         "200": { description: project, content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
         "400": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteProject
+      description: |
+        Removes the project from the factory: stops its work and previews, deletes
+        the factory's clone, worktrees, drafts and git mirror, and every record of
+        the project (cards, runs, gates, ideas). Never touches the user's repo, the
+        remote, or branches already pushed. Running work is a 409 unless force=1,
+        which cancels it first. If removal stops partway, the project stays frozen
+        with an error status and removing it again finishes the job.
+      parameters:
+        - { name: force, in: query, required: false, schema: { type: string, enum: ["1"] } }
+      responses:
+        "204": { description: removed }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
   /api/projects/{id}/columns/{column}/mode:
     parameters:
       - { $ref: "#/components/parameters/Id" }
@@ -81,12 +97,16 @@ paths:
       operationId: runBaseline
       responses:
         "202": { description: started, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/projects/{id}/onboard:
     parameters: [{ $ref: "#/components/parameters/Id" }]
     post:
       operationId: rerunOnboarding
       responses:
         "202": { description: started, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/projects/{id}/librarian:
     parameters: [{ $ref: "#/components/parameters/Id" }]
     post:
@@ -812,12 +832,13 @@ components:
         data by type: hello {backends: Backend[], version}; card.updated Card;
         card.deleted {id}; run.event RunEventLive; run.updated Run;
         backend.status Backend[]; gate.updated Gate; project.updated Project;
+        project.deleted {id};
         idea.updated IdeaUpdate; thread.message ThreadMessage; artifact.created Artifact.
       type: object
       required: [type, data]
       properties:
         type:
           type: string
-          enum: [hello, card.updated, card.deleted, run.event, run.updated, backend.status, gate.updated, project.updated, idea.updated, thread.message, artifact.created]
+          enum: [hello, card.updated, card.deleted, run.event, run.updated, backend.status, gate.updated, project.updated, project.deleted, idea.updated, thread.message, artifact.created]
         project_id: { type: integer, format: int64 }
         data: {}

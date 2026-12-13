@@ -194,6 +194,25 @@ func (s *Store) ListProjects(ctx context.Context) ([]*Project, error) {
 	return queryAll(ctx, s, scanProject, `SELECT `+projectCols+` FROM projects ORDER BY id`)
 }
 
+// DeleteProject deletes a project and everything recorded for it: most
+// tables cascade from projects; the history tables without a foreign key are
+// cleared here.
+func (s *Store) DeleteProject(ctx context.Context, id int64) error {
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		for _, q := range []string{
+			`DELETE FROM signature_hits WHERE project_id=?`,
+			`DELETE FROM review_findings WHERE project_id=?`,
+			`DELETE FROM flaky_tests WHERE project_id=?`,
+			`DELETE FROM projects WHERE id=?`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (s *Store) UpdateProject(ctx context.Context, p *Project) error {
 	_, err := s.w.ExecContext(ctx, `UPDATE projects SET name=?, repo_url=?, source_path=?, default_branch=?, clone_path=?, settings_json=?, status=?, status_detail=? WHERE id=?`,
 		p.Name, p.RepoURL, p.SourcePath, p.DefaultBranch, p.ClonePath, mustJSON(p.Settings), p.Status, p.StatusDetail, p.ID)

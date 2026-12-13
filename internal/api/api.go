@@ -50,6 +50,7 @@ func (s *Server) Router() http.Handler {
 		r.Get("/sources", s.listSources)
 		r.Get("/projects/{id}", get(st.GetProject))
 		r.Patch("/projects/{id}", s.patchProject)
+		r.Delete("/projects/{id}", s.deleteProject)
 		r.Put("/projects/{id}/columns/{column}/mode", s.setColumnMode)
 		r.Get("/projects/{id}/setup", get(e.Setup))
 		r.Put("/projects/{id}/setup", s.saveSetup)
@@ -164,9 +165,12 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 
 func fail(w http.ResponseWriter, err error) {
 	var inv *engine.ErrInvalid
+	var busy *engine.ErrBusy
 	switch {
 	case errors.As(err, &inv):
 		writeErr(w, http.StatusBadRequest, inv.Msg)
+	case errors.As(err, &busy):
+		writeErr(w, http.StatusConflict, busy.Msg)
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not found")
 	default:
@@ -243,6 +247,18 @@ func withID(w http.ResponseWriter, r *http.Request, fn func(id int64)) {
 }
 
 // ---- handlers
+
+// deleteProject removes a project from the factory (never the user's repo).
+// ?force=1 cancels its running work first; without it, running work is a 409.
+func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
+	withID(w, r, func(id int64) {
+		if err := s.E.DeleteProject(r.Context(), id, r.URL.Query().Get("force") == "1"); err != nil {
+			fail(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "version": s.Version})
@@ -344,11 +360,10 @@ func (s *Server) saveSetup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) background(name string, fn func(context.Context, int64) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		withID(w, r, func(id int64) {
-			go func() {
-				if err := fn(context.Background(), id); err != nil {
-					slog.Error(name, "err", err)
-				}
-			}()
+			if err := s.E.ProjectBackground(id, name, func(ctx context.Context) error { return fn(ctx, id) }); err != nil {
+				fail(w, err)
+				return
+			}
 			writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 		})
 	}

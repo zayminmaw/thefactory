@@ -85,6 +85,11 @@ func (c *Client) Sync(ctx context.Context, project, upstream string) error {
 	return err
 }
 
+func (c *Client) Remove(ctx context.Context, project string) error {
+	_, err := c.call(ctx, Request{Op: "remove", Project: project})
+	return err
+}
+
 func (c *Client) Push(ctx context.Context, project, upstream, workRepo, branch string) (string, error) {
 	r, err := c.call(ctx, Request{Op: "push", Project: project, Upstream: upstream, WorkRepo: workRepo, Branch: branch})
 	return r.SHA, err

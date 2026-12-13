@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -682,5 +683,55 @@ func TestSignInView(t *testing.T) {
 	}
 	if e := (&Engine{Backends: map[string]backend.Backend{"fake": &backend.Fake{}}}); e.signInView("fake") != nil {
 		t.Fatal("fake backend has no sign-in")
+	}
+}
+
+// Removing a project refuses while its work runs, cancels it with force,
+// deletes the factory's copies and records, and lets the same repo be added
+// again from scratch.
+func TestDeleteProject(t *testing.T) {
+	h := newHarness(t, nil)
+	p := h.project()
+	fakes := []*backend.Fake{h.e.Backends["claude"].(*backend.Fake), h.e.Backends["codex"].(*backend.Fake)}
+	for _, f := range fakes {
+		f.Delay = time.Hour // the next agent step blocks until cancelled
+	}
+	c := h.newCard(p, "Slow card")
+	h.waitFor("card running", func() bool { return h.card(c.ID).RunState == "running" })
+
+	var busy *ErrBusy
+	if err := h.e.DeleteProject(h.ctx, p.ID, false); !errors.As(err, &busy) {
+		t.Fatalf("want ErrBusy while a run is going, got %v", err)
+	}
+	start := time.Now()
+	if err := h.e.DeleteProject(h.ctx, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Fatalf("forced removal took %s", d)
+	}
+	if _, err := h.e.Store.GetProject(h.ctx, p.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("project still stored: %v", err)
+	}
+	if _, err := h.e.Store.GetCard(h.ctx, c.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("card still stored: %v", err)
+	}
+	for _, dir := range []string{h.e.WS.ProjectDir(p.Name), h.e.draftDir(p), h.e.Pusher.MirrorPath(p.Name)} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("%s left behind (%v)", dir, err)
+		}
+	}
+	if err := h.e.DeleteProject(h.ctx, p.ID, false); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("second removal: %v", err)
+	}
+
+	for _, f := range fakes {
+		f.Delay = 0
+	}
+	// SQLite may hand the same id out again; the new project must start clean.
+	again := h.project()
+	cards, _ := h.e.Store.ListCards(h.ctx, again.ID)
+	if len(cards) != 1 || cards[0].Kind != store.KindSetup {
+		t.Fatalf("re-added project cards: %+v", cards)
 	}
 }

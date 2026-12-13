@@ -26,7 +26,7 @@
 The full contract is `api/openapi.yaml`; the board's TypeScript client is generated from it and a Go test validates live responses against it. Main routes:
 
 
-- `GET/POST /api/projects`, `GET/PATCH /api/projects/{id}`
+- `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{id}` (DELETE removes the project from the factory, see [setup.md](setup.md#removing-a-project))
 - `GET/POST /api/projects/{id}/cards`, `GET/PATCH/DELETE /api/cards/{id}`
 - `POST /api/cards/{id}/move` with `{to_column}`; the server checks the move is allowed
 - `POST /api/cards/{id}/thread` (answer a question)

@@ -226,6 +226,10 @@ func TestAPIMatchesOpenAPI(t *testing.T) {
 	c.do("GET", "/api/ideas/"+itoa(idea.ID), nil, 200)
 	c.do("POST", "/api/projects/"+pid+"/librarian", nil, 201)
 	c.do("DELETE", "/api/cards/"+cid, nil, 200)
+	c.do("DELETE", "/api/projects/"+pid+"?force=1", nil, 204)
+	c.do("GET", "/api/projects/"+pid, nil, 404)
+	c.do("DELETE", "/api/projects/"+pid, nil, 404)
+	c.do("POST", "/api/projects/"+pid+"/baseline", nil, 404)
 }
 
 func TestGuard(t *testing.T) {

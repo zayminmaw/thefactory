@@ -44,7 +44,7 @@ func (e *Engine) IdeaTurn(ctx context.Context, projectID, sessionID int64, messa
 		return nil, err
 	}
 	e.Bus.Publish(bus.Event{Type: "idea.updated", ProjectID: projectID, Data: map[string]any{"session": is, "busy": true}})
-	if err := e.goBG(func() { e.ideaRun(e.life, p, is.ID) }); err != nil {
+	if err := e.ProjectBackground(projectID, "idea", func(ctx context.Context) error { e.ideaRun(ctx, p, is.ID); return nil }); err != nil {
 		e.mu.Lock()
 		delete(e.ideaBusy, is.ID)
 		e.mu.Unlock()

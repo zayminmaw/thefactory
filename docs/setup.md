@@ -24,3 +24,13 @@
 2. **Idea chat.** The Ticket Writer interviews the user (goal, users, stack preferences, must-haves) and writes `.factory/memory/project.md` plus draft cards in To do.
 3. One **initializer card** comes first and blocks the rest, following Anthropic's long-running harness pattern. It scaffolds the stack, adds a test runner and Playwright, writes `factory.yaml` commands, an `init.sh` and `CLAUDE.md`/`AGENTS.md`, and makes the first commit. It is high tier, so the user approves its plan and its push.
 4. After the user merges it, the baseline is green by construction and the other cards can flow.
+
+## Removing a project
+
+Project setup has a **Remove project** action (`DELETE /api/projects/{id}`); the user types the project's name to confirm. The factory:
+
+1. Stops new work on the project. If anything is running (a card stage, onboarding, the baseline check, an idea chat), it refuses unless the user chooses to cancel it (`?force=1`), then cancels it (SIGINT, then SIGTERM) and waits for it to stop. Previews stop too.
+2. Deletes its own copies: `/data/projects/<name>` (clone, worktrees, reports), `/data/drafts/<name>` and the git mirror, which `factory gitd` deletes as its own user.
+3. Deletes the project's records in SQLite: cards, runs, events, gates, idea chats, failure signatures and review findings.
+
+Files go before records, so a clone left behind can never be reused by a new project with the same name. If a step fails, the project stays with an error status and no new work starts; removing it again finishes the job. The factory never touches the user's repo or checkout, the remote, branches already pushed, or anything already committed to `.factory/`. To change a project's repo URL, remove it and add it again.

@@ -360,10 +360,15 @@ func (e *Engine) dispatch(ctx context.Context) {
 			}
 		}
 		cfg := configs[p.ID]
+		pctx, pdone, ok := e.beginProjectWork(p.ID)
+		if !ok {
+			continue // the project is being removed
+		}
 		if !e.tryClaim(cardJob(c.ID), e.slotsFor(c, cfg, stageRoles(stage, cfg, c), board.BuildStage(stage))) {
+			pdone()
 			continue
 		}
-		sctx, cancel := context.WithCancel(ctx)
+		sctx, cancel := context.WithCancel(pctx)
 		e.mu.Lock()
 		e.cancels[c.ID] = cancel
 		gen := e.gen[c.ID]
@@ -372,7 +377,8 @@ func (e *Engine) dispatch(ctx context.Context) {
 		if fresh, err := e.Store.GetCard(ctx, c.ID); err == nil {
 			e.publishCard(fresh)
 		}
-		if err := e.goBG(func() { e.runStage(sctx, c.ID, gen, stage) }); err != nil {
+		if err := e.goBG(func() { defer pdone(); e.runStage(sctx, c.ID, gen, stage) }); err != nil {
+			pdone()
 			cancel()
 			e.releaseJob(cardJob(c.ID))
 			return

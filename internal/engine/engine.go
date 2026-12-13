@@ -54,6 +54,7 @@ type Engine struct {
 	bstate     map[string]*backendState
 	wake       chan struct{}
 	ideaBusy   map[int64]bool
+	pwork      map[int64]*projectWork // per project, see remove.go
 }
 
 // jobKey names a job that holds backend slots: "card:12", "onboard:3", "idea:5".
@@ -97,7 +98,7 @@ type stageSlot struct {
 func New(st *store.Store, b *bus.Bus, s config.Settings, backends map[string]backend.Backend, ws *workspace.Manager, rn *sandbox.Runner, p gitd.Pusher, pv *preview.Manager) *Engine {
 	e := &Engine{Store: st, Bus: b, Settings: s, Backends: backends, WS: ws, Runner: rn, Pusher: p, Previews: pv,
 		Log: slog.Default(), gen: map[int64]int64{}, cancels: map[int64]context.CancelFunc{},
-		running: map[jobKey]stageSlot{}, bstate: map[string]*backendState{}, wake: make(chan struct{}, 1), ideaBusy: map[int64]bool{}}
+		running: map[jobKey]stageSlot{}, bstate: map[string]*backendState{}, wake: make(chan struct{}, 1), ideaBusy: map[int64]bool{}, pwork: map[int64]*projectWork{}}
 	e.life, e.stopLife = context.WithCancel(context.Background())
 	for name := range backends {
 		e.bstate[name] = &backendState{}

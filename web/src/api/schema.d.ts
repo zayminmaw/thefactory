@@ -65,7 +65,15 @@ export interface paths {
         get: operations["getProject"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * @description Removes the project from the factory: stops its work and previews, deletes
+         *     the factory's clone, worktrees, drafts and git mirror, and every record of
+         *     the project (cards, runs, gates, ideas). Never touches the user's repo, the
+         *     remote, or branches already pushed. Running work is a 409 unless force=1,
+         *     which cancels it first. If removal stops partway, the project stays frozen
+         *     with an error status and removing it again finishes the job.
+         */
+        delete: operations["deleteProject"];
         options?: never;
         head?: never;
         patch: operations["patchProject"];
@@ -1183,11 +1191,12 @@ export interface components {
          *     data by type: hello {backends: Backend[], version}; card.updated Card;
          *     card.deleted {id}; run.event RunEventLive; run.updated Run;
          *     backend.status Backend[]; gate.updated Gate; project.updated Project;
+         *     project.deleted {id};
          *     idea.updated IdeaUpdate; thread.message ThreadMessage; artifact.created Artifact.
          */
         StreamEvent: {
             /** @enum {string} */
-            type: "hello" | "card.updated" | "card.deleted" | "run.event" | "run.updated" | "backend.status" | "gate.updated" | "project.updated" | "idea.updated" | "thread.message" | "artifact.created";
+            type: "hello" | "card.updated" | "card.deleted" | "run.event" | "run.updated" | "backend.status" | "gate.updated" | "project.updated" | "project.deleted" | "idea.updated" | "thread.message" | "artifact.created";
             /** Format: int64 */
             project_id?: number;
             data: unknown;
@@ -1321,6 +1330,31 @@ export interface operations {
             404: components["responses"]["Error"];
         };
     };
+    deleteProject: {
+        parameters: {
+            query?: {
+                force?: "1";
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
     patchProject: {
         parameters: {
             query?: never;
@@ -1452,6 +1486,8 @@ export interface operations {
                     "application/json": components["schemas"]["Ok"];
                 };
             };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
         };
     };
     rerunOnboarding: {
@@ -1474,6 +1510,8 @@ export interface operations {
                     "application/json": components["schemas"]["Ok"];
                 };
             };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
         };
     };
     runLibrarian: {

@@ -40,6 +40,8 @@ type Pusher interface {
 	Sync(ctx context.Context, project, upstream string) error
 	Push(ctx context.Context, project, upstream, workRepo, branch string) (string, error)
 	MirrorPath(project string) string
+	// Remove deletes the project's mirror; a missing mirror is not an error.
+	Remove(ctx context.Context, project string) error
 }
 
 // Service performs the git operations.
@@ -174,8 +176,21 @@ func (s *Service) Handle(ctx context.Context, r Request) Response {
 			return Response{Error: err.Error()}
 		}
 		return Response{OK: true, SHA: sha}
+	case "remove":
+		if err := s.Remove(ctx, r.Project); err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{OK: true}
 	}
 	return Response{Error: "unknown op " + r.Op}
+}
+
+// Remove deletes a project's mirror.
+func (s *Service) Remove(ctx context.Context, project string) error {
+	if !projectRe.MatchString(project) {
+		return fmt.Errorf("bad project name %q", project)
+	}
+	return os.RemoveAll(s.MirrorPath(project))
 }
 
 // HasKey reports whether a push key is installed.

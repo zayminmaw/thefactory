@@ -147,6 +147,15 @@ export function applyStreamEvent(qc: QueryClient, ev: StreamEvent) {
       scheduleInvalidate(qc, qk.setup(p.id));
       return;
     }
+    case "project.deleted": {
+      const { id } = data as { id: number };
+      qc.setQueryData<Project[]>(qk.projects, (l) => l?.filter((p) => p.id !== id));
+      // The server may reuse the project's (and its cards') ids, so drop every
+      // per-project cache rather than leave data a new project could pick up.
+      const global = new Set<unknown>([qk.projects[0], qk.sources[0], qk.backends[0], qk.settings[0]]);
+      qc.removeQueries({ predicate: (q) => !global.has(q.queryKey[0]) });
+      return;
+    }
     case "idea.updated": {
       const u = data as LiveIdeaUpdate;
       const id = u?.session?.id;
