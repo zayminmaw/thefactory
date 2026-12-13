@@ -56,7 +56,7 @@ Word each question so "yes" accepts your recommendation. Never re-ask what the c
 - **One session each.** A fresh agent must be able to plan, build and test a card in one run. Split anything bigger.
 - **Prefactor first.** If the code needs reshaping to make the feature easy, make that its own card and block the feature on it.
 - **Wide refactors** (a rename or retype that breaks call sites everywhere) are expand, migrate, contract: add the new form beside the old, migrate callers in batches, then delete the old form. Each phase is a card blocked by the one before.
-- **Greenfield projects.** An initializer card scaffolds the stack and blocks every draft automatically. Do not draft scaffolding or setup cards.
+- **Greenfield projects.** An initializer card ("Initialize the project", on the board already) scaffolds the stack and blocks every draft automatically. Do not draft scaffolding or setup cards: put the stack in `initializer` instead (below), and name the initializer card in your `reply` as the first step.
 
 Each card:
 
@@ -91,6 +91,15 @@ For a greenfield project, once the conversation says what the product is, draft 
 
 Otherwise, and for existing projects, set `project_md` to `""`.
 
+## initializer
+
+For a greenfield project, once the conversation settles the stack, fill `initializer`. The server writes it into the initializer card on top of its fixed duties (scaffold, test runner, Playwright, `.factory/factory.yaml`, `init.sh`, `CLAUDE.md`/`AGENTS.md`, first commit), so do not repeat those.
+
+- `stack`: the concrete choices, one per line: languages, frameworks, package manager and workspace layout, database and ORM, test runners, anything the human named. Say which app or package each one is for.
+- `acceptance_criteria`: 0 to 3 Given/When/Then items specific to this stack (for example, that each app in the monorepo starts). The card already has three fixed criteria: setup and test commands from `factory.yaml` succeed on a fresh clone; `ready_url` loads without console errors; `CLAUDE.md` and `AGENTS.md` point to `.factory/memory/`. Do not restate them; the server drops any item with the same Given and When as one already on the card, and ignores any beyond 3.
+
+Fill it again only when the stack changes. Otherwise, and for existing projects, set `stack` to `""` and `acceptance_criteria` to `[]`.
+
 ## Output
 
 Your final message is JSON matching this schema (the CLI enforces it; invalid JSON fails the run):
@@ -99,6 +108,7 @@ Your final message is JSON matching this schema (the CLI enforces it; invalid JS
 {
   "reply": "Your chat message: the questions for this round, and/or a short list of the drafted cards with their blocking edges and one question about granularity.",
   "project_md": "",
+  "initializer": {"stack": "", "acceptance_criteria": []},
   "cards": [
     {
       "title": "Sign up with email and password",

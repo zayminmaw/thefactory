@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -117,7 +118,7 @@ func TestRateLimitResumeFallsBackToFresh(t *testing.T) {
 }
 
 // Two cards whose plans touch the same file: the later one waits for the
-// earlier one to be Done before it builds.
+// earlier one to be Done and merged before it builds. A squash merge counts.
 func TestOverlappingPlansWait(t *testing.T) {
 	h := newHarness(t, nil)
 	p := h.project()
@@ -128,6 +129,25 @@ func TestOverlappingPlansWait(t *testing.T) {
 	})
 	b := h.newCard(p, "Second")
 	h.waitDone(a.ID)
+	A := h.card(a.ID)
+	// Pushed but not merged: the second card must not build yet.
+	time.Sleep(500 * time.Millisecond)
+	early, _ := h.e.Store.ListRuns(h.ctx, b.ID)
+	if slices.ContainsFunc(early, func(r *store.Run) bool { return r.Role == RoleImplementer }) {
+		t.Fatal("second card started building before the first was merged")
+	}
+	if r, err := h.e.CheckMergesNow(h.ctx, p.ID); err != nil || !slices.Equal(r.Waiting, []string{A.Key}) {
+		t.Fatalf("check before merge: %+v, %v", r, err)
+	}
+	mergedAt := time.Now().UnixMilli()
+	for _, args := range [][]string{{"merge", "-q", "--squash", "factory/" + A.Key}, {"commit", "-q", "-m", A.Key + " (#1)"}} {
+		if err := backend.FakeGit(h.src, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r, err := h.e.CheckMergesNow(h.ctx, p.ID); err != nil || !slices.Equal(r.Merged, []string{A.Key}) {
+		t.Fatalf("check after merge: %+v, %v", r, err)
+	}
 	h.waitDone(b.ID)
 	A, B := h.card(a.ID), h.card(b.ID)
 	if !slices.Contains(B.BlockedBy, a.ID) || slices.Contains(A.BlockedBy, b.ID) {
@@ -135,8 +155,8 @@ func TestOverlappingPlansWait(t *testing.T) {
 	}
 	runs, _ := h.e.Store.ListRuns(h.ctx, b.ID)
 	for _, r := range runs {
-		if r.Role == RoleImplementer && r.StartedAt < *A.DoneAt {
-			t.Fatalf("second card built (run %d at %d) before the first was Done (%d)", r.ID, r.StartedAt, *A.DoneAt)
+		if r.Role == RoleImplementer && r.StartedAt < mergedAt {
+			t.Fatalf("second card built (run %d at %d) before the first was merged (%d)", r.ID, r.StartedAt, mergedAt)
 		}
 	}
 	thread, _ := h.e.Store.ListThread(h.ctx, b.ID)
@@ -162,4 +182,55 @@ func TestSharedPathsAndWaitingOn(t *testing.T) {
 	if w := waitingOn(cards, 3); len(w) != 0 {
 		t.Fatalf("waiting on 3: %v", w)
 	}
+}
+
+// A merge the check cannot see would hold a gated project forever: marking
+// the initializer merged by hand lets the other cards start. A merge check
+// does not start while the project is being removed.
+func TestMarkMergedByHand(t *testing.T) {
+	h := newHarness(t, nil)
+	p := h.project()
+	init := &store.Card{ProjectID: p.ID, Title: "Initialize the project", Kind: store.KindInitializer, Type: "chore",
+		Column: board.Done, PushedSHA: "abc123"}
+	other := &store.Card{ProjectID: p.ID, Title: "Feature", Type: "feature", Column: board.Ready}
+	for _, c := range []*store.Card{init, other} {
+		col, sha := c.Column, c.PushedSHA
+		if err := h.e.CreateCard(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		c = h.card(c.ID)
+		c.Column, c.PushedSHA = col, sha
+		if err := h.e.Store.UpdateCard(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var inv *ErrInvalid
+	if err := h.e.MarkMergedByHand(h.ctx, other.ID); !errors.As(err, &inv) {
+		t.Fatalf("marking a card that is not Done: %v", err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if got := h.card(other.ID); got.Column != board.Ready || got.RunState == "running" {
+		t.Fatalf("card started while the initializer was unmerged: %s/%s", got.Column, got.RunState)
+	}
+
+	h.e.mu.Lock()
+	h.e.projectWorkLocked(p.ID).removing = true
+	h.e.mu.Unlock()
+	if _, err := h.e.CheckMergesNow(h.ctx, p.ID); !errors.As(err, &inv) {
+		t.Fatalf("merge check during removal: %v", err)
+	}
+	h.e.mu.Lock()
+	h.e.projectWorkLocked(p.ID).removing = false
+	h.e.mu.Unlock()
+
+	if err := h.e.MarkMergedByHand(h.ctx, init.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !h.card(init.ID).Merged {
+		t.Fatal("initializer not marked merged")
+	}
+	if err := h.e.MarkMergedByHand(h.ctx, init.ID); !errors.As(err, &inv) {
+		t.Fatalf("marking twice: %v", err)
+	}
+	h.waitFor("gated card starts", func() bool { return h.card(other.ID).Column != board.Ready })
 }

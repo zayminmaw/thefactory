@@ -6,8 +6,9 @@ import { qk, useCard, useGates, useRunEvents, useRuns } from "../api/queries";
 import { COLUMN_LABEL, type Card, type Column, type Gate, type Run } from "../api/types";
 import { rememberRun } from "../live/stream";
 import { dateTime, duration, humanize, timeAgo } from "../lib/format";
+import { awaitsMerge } from "../lib/moves";
 import { GATE_LABEL, gateReason } from "../lib/gates";
-import { formatCost } from "../lib/runEvents";
+import { formatCost, formatTokens } from "../lib/runEvents";
 import { BackendMark, Spinner, StatusDot, TierBadge } from "./Badges";
 import { CardEditor } from "./CardEditor";
 import { CiPanel, DiffPanel, PlanPanel, PlaywrightPanel, previewUrl, ReviewPanel, ThreadPanel } from "./Evidence";
@@ -101,6 +102,12 @@ export function CardDrawer({ cardId, allCards, onClose }: { cardId: number; allC
 }
 
 /** Where the card is in the pipeline. */
+function tokenTitle(r: Run): string | undefined {
+  if (!r.peak_context_tokens) return undefined;
+  const n = (v: number) => v.toLocaleString();
+  return `Prompt: ${n(r.input_tokens)} new, ${n(r.cache_write_tokens)} cache write, ${n(r.cache_read_tokens)} cache read. Output: ${n(r.output_tokens)}. Largest prompt: ${n(r.peak_context_tokens)}`;
+}
+
 function Stepper({ card }: { card: Card }) {
   const at = card.column === "needs_you" ? (card.return_column as Column) : card.column;
   const idx = STAGES.indexOf(at);
@@ -220,9 +227,15 @@ function Overview({ card, allCards, onEdit, onShowRuns }: { card: Card; allCards
                 <span className="flex flex-wrap gap-1.5">
                   {card.blocked_by.map((id) => {
                     const b = allCards.find((c) => c.id === id);
+                    const waitsForMerge = b ? awaitsMerge(b) : false;
                     return (
-                      <Badge key={id} tone={b?.column === "done" ? "ok" : "warn"}>
+                      <Badge
+                        key={id}
+                        tone={b?.column === "done" && !waitsForMerge ? "ok" : "warn"}
+                        title={waitsForMerge ? "Done but not merged yet: this card starts once you merge it" : undefined}
+                      >
                         {b?.key ?? `#${id}`}
+                        {waitsForMerge && " · not merged"}
                       </Badge>
                     );
                   })}
@@ -294,6 +307,9 @@ function RunsTab({ card }: { card: Card }) {
                   <th className="px-3 py-2 font-medium">Status</th>
                   <th className="px-3 py-2 font-medium">Started</th>
                   <th className="px-3 py-2 text-right font-medium">Turns</th>
+                  <th className="px-3 py-2 text-right font-medium" title="Prompt tokens summed over turns, and the largest single prompt">
+                    Tokens
+                  </th>
                   <th className="px-3 py-2 text-right font-medium">Cost</th>
                 </tr>
               </thead>
@@ -321,6 +337,9 @@ function RunsTab({ card }: { card: Card }) {
                       {timeAgo(r.started_at)} · {duration(r.started_at, r.ended_at)}
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">{r.num_turns || ""}</td>
+                    <td className="px-3 py-2 text-right tabular-nums" title={tokenTitle(r)}>
+                      {formatTokens(r.input_tokens + r.cache_write_tokens + r.cache_read_tokens)}
+                    </td>
                     <td className="px-3 py-2 text-right tabular-nums">{formatCost(r.cost_estimate_usd)}</td>
                   </tr>
                 ))}
@@ -352,18 +371,17 @@ function RunsTab({ card }: { card: Card }) {
   );
 }
 
-const RUN_TONE: Partial<Record<Run["status"], Tone>> = { succeeded: "ok", failed: "err", rate_limited: "warn" };
-const RUN_TEXT: Partial<Record<Tone, string>> = { ok: "text-ok", err: "text-err", warn: "text-warn" };
+const RUN_STYLE: Partial<Record<Run["status"], { tone: Tone; text: string }>> = {
+  running: { tone: "neutral", text: "text-accent" },
+  succeeded: { tone: "ok", text: "text-ok" },
+  failed: { tone: "err", text: "text-err" },
+  rate_limited: { tone: "warn", text: "text-warn" },
+};
 
 function RunStatus({ run }: { run: Run }) {
-  const tone = RUN_TONE[run.status] ?? "neutral";
+  const { tone, text } = RUN_STYLE[run.status] ?? { tone: "neutral", text: "text-ink-muted" };
   return (
-    <span
-      className={cx(
-        "inline-flex items-center gap-1.5 text-[13px]",
-        run.status === "running" ? "text-accent" : (RUN_TEXT[tone] ?? "text-ink-muted"),
-      )}
-    >
+    <span className={cx("inline-flex items-center gap-1.5 text-[13px]", text)}>
       {run.status === "running" ? <Spinner className="size-3" /> : <StatusDot tone={tone} />}
       {run.status.replaceAll("_", " ")}
       {run.exit_code != null && run.exit_code !== 0 && <span className="text-ink-faint">exit {run.exit_code}</span>}
@@ -423,20 +441,23 @@ function History({ cardId }: { cardId: number }) {
   );
 }
 
+type Action = "cancel" | "retry" | "unlock" | "merged" | "delete";
+
 function CardMenu({ card, onEdit, onDeleted }: { card: Card; onEdit: () => void; onDeleted: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
   const navigate = useNavigate();
   const p = { params: { path: { id: card.id } } };
   const act = useMutation({
-    mutationFn: async (what: "cancel" | "retry" | "unlock" | "delete") => {
+    mutationFn: async (what: Action) => {
+      if (what === "merged") return unwrap(api.POST("/api/cards/{id}/merged", p));
       if (what === "cancel") return unwrap(api.POST("/api/cards/{id}/cancel", p));
       if (what === "retry") return unwrap(api.POST("/api/cards/{id}/retry", p));
       if (what === "unlock") return unwrap(api.POST("/api/cards/{id}/unlock-tests", p));
       return unwrap(api.DELETE("/api/cards/{id}", p));
     },
     onSuccess: (_d, what) => {
-      toast({ cancel: "Run cancelled", retry: "Retry started", unlock: "Tests unlocked", delete: "Card deleted" }[what], "ok");
+      toast({ cancel: "Run cancelled", retry: "Retry started", unlock: "Tests unlocked", merged: `${card.key} marked merged. Cards waiting on it start shortly.`, delete: "Card deleted" }[what], "ok");
       if (what !== "delete") {
         qc.invalidateQueries({ queryKey: qk.cardEvents(card.id) });
         return;
@@ -457,7 +478,7 @@ function CardMenu({ card, onEdit, onDeleted }: { card: Card; onEdit: () => void;
       )}
     >
       {(close) => {
-        const run = (what: "cancel" | "retry" | "unlock" | "delete") => {
+        const run = (what: Action) => {
           close();
           act.mutate(what);
         };
@@ -473,6 +494,19 @@ function CardMenu({ card, onEdit, onDeleted }: { card: Card; onEdit: () => void;
             <MenuItem hint="Let the Implementer change the Test Author's contract tests." onClick={() => run("unlock")}>
               Unlock tests
             </MenuItem>
+            {awaitsMerge(card) && (
+              <MenuItem
+                hint="For a merge the check cannot see, or a pull request you closed because the work is no longer needed."
+                onClick={() =>
+                  (close(),
+                  confirm(
+                    `Mark ${card.key} as merged? Cards waiting on it start from the default branch as it is now, so if you closed its pull request without merging, they will not see its work.`,
+                  ) && act.mutate("merged"))
+                }
+              >
+                Mark merged
+              </MenuItem>
+            )}
             <div className="my-1 border-t border-line" />
             <MenuItem danger hint="Cancels any run and removes the worktree." onClick={() => (close(), confirm(`Delete ${card.key}? This removes its worktree.`) && act.mutate("delete"))}>
               Delete card

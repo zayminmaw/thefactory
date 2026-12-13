@@ -270,6 +270,13 @@ type UsageRow struct {
 	Backend string  `json:"backend"`
 	Runs    int     `json:"runs"`
 	CostUSD float64 `json:"cost_usd"`
+	// PromptTokens sums every turn's prompt (new input, cache writes and
+	// cache reads); OutputTokens includes thinking.
+	PromptTokens int64 `json:"prompt_tokens"`
+	OutputTokens int64 `json:"output_tokens"`
+	// AvgPeakContext is the mean of each run's largest prompt, over runs
+	// that reported tokens.
+	AvgPeakContext int64 `json:"avg_peak_context"`
 }
 
 type Metrics struct {
@@ -436,9 +443,11 @@ func (e *Engine) Metrics(ctx context.Context, projectID int64) (*Metrics, error)
 		out.Weeks = append(out.Weeks, *w)
 	}
 	sort.Slice(out.Weeks, func(i, j int) bool { return out.Weeks[i].Week > out.Weeks[j].Week })
-	err = e.queryEach(ctx, `SELECT role, backend, COUNT(*), COALESCE(SUM(cost_estimate_usd),0) FROM runs WHERE project_id=? AND started_at>=? GROUP BY role, backend ORDER BY role`, []any{projectID, time.Now().AddDate(0, 0, -30).UnixMilli()}, func(scan func(...any) error) error {
+	err = e.queryEach(ctx, `SELECT role, backend, COUNT(*), COALESCE(SUM(cost_estimate_usd),0),
+		COALESCE(SUM(input_tokens+cache_write_tokens+cache_read_tokens),0), COALESCE(SUM(output_tokens),0),
+		COALESCE(CAST(AVG(NULLIF(peak_context_tokens,0)) AS INTEGER),0) FROM runs WHERE project_id=? AND started_at>=? GROUP BY role, backend ORDER BY role`, []any{projectID, time.Now().AddDate(0, 0, -30).UnixMilli()}, func(scan func(...any) error) error {
 		var u UsageRow
-		if err := scan(&u.Role, &u.Backend, &u.Runs, &u.CostUSD); err != nil {
+		if err := scan(&u.Role, &u.Backend, &u.Runs, &u.CostUSD, &u.PromptTokens, &u.OutputTokens, &u.AvgPeakContext); err != nil {
 			return err
 		}
 		u.CostUSD = math.Round(u.CostUSD*100) / 100

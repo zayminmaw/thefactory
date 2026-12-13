@@ -309,17 +309,28 @@ func (e *Engine) dispatch(ctx context.Context) {
 		e.Log.Error("dispatch", "err", err)
 		return
 	}
-	gating := map[int64]bool{} // project has an unfinished baseline/initializer card
+	// A project with an unfinished baseline or initializer card (including
+	// one pushed but not merged) runs only that card.
+	gating, err := e.Store.GatedProjects(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			e.Log.Error("dispatch", "err", err)
+		}
+		return
+	}
 	var deps []int64
 	for _, c := range cards {
-		if store.GatesProject(c.Kind) {
-			gating[c.ProjectID] = true
-		}
 		if c.Column == board.Ready || c.Column == board.Building {
 			deps = append(deps, c.BlockedBy...)
 		}
 	}
-	pending, _ := e.Store.PendingAmong(ctx, deps)
+	pending, err := e.Store.PendingAmong(ctx, deps)
+	if err != nil {
+		if ctx.Err() == nil {
+			e.Log.Error("dispatch", "err", err)
+		}
+		return
+	}
 	// Work closest to Done first, then by priority.
 	order := map[string]int{board.Verifying: 0, board.Review: 1, board.Building: 2, board.Planning: 3, board.Ready: 4, board.ToDo: 5}
 	sort.SliceStable(cards, func(i, j int) bool {

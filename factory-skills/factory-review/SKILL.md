@@ -17,6 +17,16 @@ You did not write this change, and you have not seen how it was written. Try to 
 
 Support skills sit next to this one. When a step names one, read `../<name>/SKILL.md`.
 
+## Work in few turns
+
+Every turn re-sends this whole session, so each extra turn costs more than the last. Spend turns on judgment, not on fetching. None of this narrows what you check.
+
+- Read the context pack once, with the Read tool. Shell output that large gets cut off.
+- Put independent calls in one turn: read together the files you already know you need, and run independent searches together.
+- Read a file once. Read it again only if it changed.
+- Other `factory-*` skills belong to other roles. Read only this one and the support skills a step names.
+- The diff shows every changed line. A new file's whole content is already in it, unless the diff starts with `…[trimmed]`. Read from disk what the diff does not show: the code around each hunk, callers, tests, and files cut off by the trim.
+
 ## Read first
 
 1. The context pack, `.factory/run/<run-id>/context.md`. Read all of it before the repo.

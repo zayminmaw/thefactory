@@ -150,6 +150,14 @@ export function summarizeTools(calls: ToolCall[]): string {
   return [...counts].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t)).join(", ");
 }
 
+/** Compact token count: 950, 12.3k, 4.1M. Empty for 0, which older runs report. */
+export function formatTokens(n: number | undefined): string {
+  if (!n) return "";
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
 export function formatCost(usd: number | undefined): string {
   if (usd === undefined || usd === null || Number.isNaN(usd)) return "";
   if (usd === 0) return "$0";

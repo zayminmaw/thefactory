@@ -230,7 +230,7 @@ function SetupView({ pid, setup }: { pid: number; setup: Setup }) {
 function DangerZone({ project }: { project: Project }) {
   const [open, setOpen] = useState(false);
   return (
-    <Panel title="Danger zone" className="border-rose-500/30">
+    <Panel title="Danger zone" className="border-err/30">
       <div className="flex flex-wrap items-center gap-3">
         <p className="flex-1 text-[13px] text-ink-muted">
           Remove {project.name} from the factory: its board, cards, runs and the factory&apos;s own clone. Your repo and any branches already pushed stay as
@@ -299,7 +299,7 @@ function RemoveProjectDialog({ project, onClose }: { project: Project; onClose: 
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" className="bg-rose-600 hover:bg-rose-500" disabled={!matches || remove.isPending} onClick={() => remove.mutate(busy)}>
+          <Button variant="danger" disabled={!matches || remove.isPending} onClick={() => remove.mutate(busy)}>
             {remove.isPending ? "Removing…" : busy ? "Cancel runs and remove" : "Remove project"}
           </Button>
         </div>

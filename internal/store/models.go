@@ -43,7 +43,16 @@ type AC struct {
 	When   string `json:"when"`
 	Then   string `json:"then"`
 	Locked bool   `json:"locked"`
+	// Source says who wrote it: "" the human, ACFactory or ACTicketWriter.
+	// Kept out of the API; only the server sets it.
+	Source string `json:"-"`
 }
+
+// Acceptance-criterion sources other than the human.
+const (
+	ACFactory      = "factory"
+	ACTicketWriter = "ticket_writer"
+)
 
 type Card struct {
 	ID               int64             `json:"id"`
@@ -122,6 +131,7 @@ func scanCard(sc scanner) (*Card, error) {
 	json.Unmarshal([]byte(labels), &c.Labels)
 	json.Unmarshal([]byte(reasons), &c.RiskReasons)
 	json.Unmarshal([]byte(blocked), &c.BlockedBy)
+	c.BlockedBy = uniqueIDs(c.BlockedBy)
 	json.Unmarshal([]byte(overrides), &c.BackendOverrides)
 	if c.Labels == nil {
 		c.Labels = []string{}
@@ -255,10 +265,11 @@ func (s *Store) CreateCard(ctx context.Context, c *Card) error {
 			ta = boolInt(*c.TestAuthor)
 		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO cards(project_id, key, title, description, type, priority, labels_json, column_name, position,
-			blocked_by_json, backend_overrides_json, run_state, test_author, is_draft, kind, risk_tier, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			blocked_by_json, backend_overrides_json, run_state, test_author, is_draft, kind, risk_tier, risk_reasons_json, allow_protected, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			c.ProjectID, c.Key, c.Title, c.Description, c.Type, c.Priority, mustJSON(nonNil(c.Labels)), c.Column, c.Position,
-			mustJSON(nonNil(c.BlockedBy)), mustJSON(nonNilM(c.BackendOverrides)), c.RunState, ta, c.IsDraft, c.Kind, c.RiskTier, now, now)
+			mustJSON(nonNil(uniqueIDs(c.BlockedBy))), mustJSON(nonNilM(c.BackendOverrides)), c.RunState, ta, c.IsDraft, c.Kind, c.RiskTier,
+			mustJSON(nonNil(c.RiskReasons)), c.AllowProtected, now, now)
 		if err != nil {
 			return err
 		}
@@ -275,8 +286,8 @@ func replaceAC(ctx context.Context, tx *sql.Tx, cardID int64, acs []AC) error {
 		if a.Key == "" {
 			a.Key = fmt.Sprintf("AC-%d", i+1)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO acceptance_criteria(card_id, ac_key, given_text, when_text, then_text, locked) VALUES(?,?,?,?,?,?)`,
-			cardID, a.Key, a.Given, a.When, a.Then, a.Locked); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO acceptance_criteria(card_id, ac_key, given_text, when_text, then_text, locked, source) VALUES(?,?,?,?,?,?,?)`,
+			cardID, a.Key, a.Given, a.When, a.Then, a.Locked, a.Source); err != nil {
 			return err
 		}
 	}
@@ -288,6 +299,24 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// uniqueIDs drops repeated ids, keeping the first of each in order. Blocker
+// lists come from several sources (the human, the Ticket Writer's titles, the
+// initializer), so the same card can be named twice.
+func uniqueIDs(ids []int64) []int64 {
+	if len(ids) < 2 {
+		return ids
+	}
+	seen := make(map[int64]bool, len(ids))
+	out := ids[:0:0]
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func nonNil[T any](v []T) []T {
@@ -338,26 +367,43 @@ func (s *Store) ActiveCards(ctx context.Context) ([]*Card, error) {
 	return queryAll(ctx, s, scanCard, `SELECT `+cardCols+` FROM cards WHERE column_name <> 'done' AND is_draft=0 ORDER BY priority, position, id`)
 }
 
-// PendingAmong returns which of ids are cards that still exist and are not
-// in Done. A deleted card blocks nothing.
+// unfinished is the SQL test for a card that other cards still wait on: not
+// in Done, or in Done with a pushed branch the user has not merged yet.
+// Cards start from origin/<default>, so they see a card's work only once it
+// is merged.
+const unfinished = `(column_name<>'done' OR (pushed_sha<>'' AND merged=0))`
+
+// PendingAmong returns which of ids are cards that still exist and are
+// unfinished. A deleted card blocks nothing.
 func (s *Store) PendingAmong(ctx context.Context, ids []int64) (map[int64]bool, error) {
-	pending := map[int64]bool{}
 	if len(ids) == 0 {
-		return pending, nil
+		return map[int64]bool{}, nil
 	}
 	args := make([]any, len(ids))
 	for i, id := range ids {
 		args[i] = id
 	}
-	got, err := queryAll(ctx, s, func(sc scanner) (int64, error) { var id int64; return id, sc.Scan(&id) },
-		`SELECT id FROM cards WHERE column_name<>'done' AND id IN (`+placeholders(len(ids))+`)`, args...)
-	for _, id := range got {
-		pending[id] = true
+	return s.idSet(ctx, `SELECT id FROM cards WHERE `+unfinished+` AND id IN (`+placeholders(len(ids))+`)`, args...)
+}
+
+// GatedProjects lists projects with an unfinished initializer or baseline
+// card. Their other cards do not start until it is merged.
+func (s *Store) GatedProjects(ctx context.Context) (map[int64]bool, error) {
+	return s.idSet(ctx, `SELECT DISTINCT project_id FROM cards WHERE kind IN (?, ?) AND `+unfinished, KindInitializer, KindBaseline)
+}
+
+// idSet runs a query that selects one id column and returns the ids as a set.
+func (s *Store) idSet(ctx context.Context, query string, args ...any) (map[int64]bool, error) {
+	ids, err := queryAll(ctx, s, func(sc scanner) (int64, error) { var id int64; return id, sc.Scan(&id) }, query, args...)
+	set := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
 	}
-	return pending, err
+	return set, err
 }
 
 // DoneUnmerged lists pushed Done cards not yet seen merged.
+
 func (s *Store) DoneUnmerged(ctx context.Context) ([]*Card, error) {
 	return queryAll(ctx, s, scanCard, `SELECT `+cardCols+` FROM cards WHERE column_name='done' AND merged=0 AND pushed_sha<>'' ORDER BY project_id, id`)
 }
@@ -385,7 +431,7 @@ func (s *Store) loadAC(ctx context.Context, cards []*Card) error {
 		byID[c.ID] = c
 		args = append(args, c.ID)
 	}
-	rows, err := s.r.QueryContext(ctx, `SELECT card_id, id, ac_key, given_text, when_text, then_text, locked FROM acceptance_criteria
+	rows, err := s.r.QueryContext(ctx, `SELECT card_id, id, ac_key, given_text, when_text, then_text, locked, source FROM acceptance_criteria
 		WHERE card_id IN (`+placeholders(len(args))+`) ORDER BY card_id, id`, args...)
 	if err != nil {
 		return err
@@ -394,7 +440,7 @@ func (s *Store) loadAC(ctx context.Context, cards []*Card) error {
 	for rows.Next() {
 		var cid int64
 		var a AC
-		if err := rows.Scan(&cid, &a.ID, &a.Key, &a.Given, &a.When, &a.Then, &a.Locked); err != nil {
+		if err := rows.Scan(&cid, &a.ID, &a.Key, &a.Given, &a.When, &a.Then, &a.Locked, &a.Source); err != nil {
 			return err
 		}
 		byID[cid].AC = append(byID[cid].AC, a)
@@ -415,7 +461,7 @@ func (s *Store) UpdateCard(ctx context.Context, c *Card) error {
 		spec_requested=?, return_column=?, review_round=?, allow_protected=?, test_author=?, is_draft=?, kind=?, branch=?, worktree_path=?,
 		pushed_sha=?, merged=?, preview_port=?, stage_attempt=?, hint=?, done_at=?, updated_at=? WHERE id=?`,
 		c.Title, c.Description, c.Type, c.Priority, mustJSON(nonNil(c.Labels)), c.Column, c.Position,
-		c.RiskTier, c.PlannerTier, c.RuleTier, mustJSON(nonNil(c.RiskReasons)), mustJSON(nonNil(c.BlockedBy)), mustJSON(nonNilM(c.BackendOverrides)), c.RunState, c.HeldFor,
+		c.RiskTier, c.PlannerTier, c.RuleTier, mustJSON(nonNil(c.RiskReasons)), mustJSON(nonNil(uniqueIDs(c.BlockedBy))), mustJSON(nonNilM(c.BackendOverrides)), c.RunState, c.HeldFor,
 		c.SpecRequested, c.ReturnColumn, c.ReviewRound, c.AllowProtected, ta, c.IsDraft, c.Kind, c.Branch, c.WorktreePath,
 		c.PushedSHA, c.Merged, c.PreviewPort, c.StageAttempt, c.Hint, c.DoneAt, c.UpdatedAt, c.ID)
 	return err

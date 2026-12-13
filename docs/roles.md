@@ -6,17 +6,19 @@ Each role is a **blueprint**: fixed steps around one agent step. Each agent step
 
 | # | Role | Input (context pack) | Output | Tools allowed | Model tier | Fixed steps around it |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Spec Checker | Card text, AC, repo summary | `spec.json`: pass, or a list of questions | Read-only | Small | Before: lint the card (has AC, has type). After: post questions to the thread and move the card to Needs you |
+| 1 | Spec Checker | Card text, AC, repo summary, the unfinished cards it waits on | `spec.json`: pass, or a list of questions | Read-only | Small | Before: lint the card (has AC, has type). After: post questions to the thread and move the card to Needs you |
 | 2 | Planner | Card, AC, repo, `.factory/memory/` | `plan.md` (steps, files touched, test plan, risk tier with reasons) | Read-only + write `plan.md` | Strong | After: compute the rule-based tier; final tier = max(planner, rules); add unfinished cards whose plans touch the same files to `blocked_by` |
 | 3 | Implementer | Card, AC, `plan.md`, contract tests | Commits on `factory/<card-id>` | Edit, Bash in worktree | Mid | Before: create worktree, run setup hook. After: check protected paths, run local CI |
 | 4 | Fixer | CI failure log (trimmed), diff, `plan.md` | One fix commit per try | Edit, Bash in worktree | Mid | Loop: run CI → Fixer → CI, max 3 tries. Stop early if the same failure signature repeats twice |
 | 5 | Reviewer | Card, AC, `plan.md`, diff vs base, CI summary. **Not** the implementer's transcript or notes | `review.json`: pass/fail, findings with file, line, severity, AC id | Read-only + run tests | Strong, ideally the other vendor | After: fail → findings go back to the Implementer, max 2 rounds |
 
+Every role may also use WebSearch, for current versions and docs.
+
 ## Optional roles
 
 | # | Role | When it runs | Output |
 | --- | --- | --- | --- |
-| 6 | Ticket Writer | From the "New idea" chat panel | Draft cards in To do, each with AC. Never moves them to Ready |
+| 6 | Ticket Writer | From the "New idea" chat panel | Draft cards in To do, each with AC. Never moves them to Ready. On a greenfield project, the stack for the initializer card (the server writes it in) |
 | 7 | Test Author | After Planning, before Building, when the card or project turns it on | Playwright E2E tests mapped to AC ids, committed first. They must fail before code exists (a quick run checks this) |
 | 8 | Librarian | Every N completed runs (default 20) or on demand | A proposal card in Needs you with a diff to `CLAUDE.md`, `AGENTS.md`, `.factory/memory/` or a skill override |
 | 9 | Release | In Verifying, after checks pass | A changelog entry, a running local preview and a smoke-check result |
@@ -28,7 +30,8 @@ Each role is a **blueprint**: fixed steps around one agent step. Each agent step
 - **Optional holdout mode.** As at StrongDM, E2E tests can stay outside the worktree and run only in Verifying, so the Implementer cannot write code that targets them.
 - **No questions mid-run.** Agent steps run non-interactively. Claude runs with `--permission-prompts none`, which removes `AskUserQuestion`. A role that needs input writes `questions.json`; the factory posts it to the card thread and moves the card to Needs you.
 - **Structured outputs.** Spec Checker, Planner and Reviewer return JSON. Claude Code supports `--json-schema` with `--output-format json`; Codex supports `codex exec --output-schema <file>`. Invalid JSON counts as a failed run.
-- **Budgets.** Each role has a turn limit (counted by the adapter from the event stream) and, for API-key users, a `--max-budget-usd` cap. `--output-format json` reports `total_cost_usd` (a client-side estimate), which is stored per run.
+- **Budgets.** Each role has a turn limit (counted by the adapter from the event stream) and, for API-key users, a `--max-budget-usd` cap. `--output-format json` reports `total_cost_usd` (a client-side estimate) and token usage, both stored per run: prompt tokens split into new input, cache writes and cache reads, output tokens, and the largest single-turn prompt. The card's runs table and the Metrics page show them.
+- **Few turns.** Every turn re-sends the whole session, so cost grows with turns times context. Role skills batch independent reads and searches into one turn, read the context pack once and never read other roles' skills. The Planner records what it checked under `Verified facts` in the plan, and the Implementer uses those facts instead of checking them again. None of this narrows what a role checks.
 
 ## Model mapping
 

@@ -304,6 +304,22 @@ function SetupEvidence({ projectId }: { projectId: number }) {
 /** Internal ids (proposal_id, run_id, ...) mean nothing to the reader; the page already links what matters. */
 const isInternalId = (k: string) => k === "id" || k.endsWith("_id");
 
+/** One prose line of a payload list (an agent's question, say). A leading
+ * "BLOCKING:" or "NON-BLOCKING, …:" label becomes a badge above the text. */
+function ProseItem({ text }: { text: string }) {
+  const m = /^(NON-BLOCKING|BLOCKING)\b[^:]{0,40}:\s*/.exec(text);
+  return (
+    <li className="py-2 [overflow-wrap:anywhere] first:pt-0 last:pb-0">
+      {m && (
+        <Badge tone={m[1] === "BLOCKING" ? "warn" : "neutral"} className="mb-1">
+          {m[1] === "BLOCKING" ? "Blocking" : "Non-blocking"}
+        </Badge>
+      )}
+      <p className="whitespace-pre-wrap">{m ? text.slice(m[0].length) : text}</p>
+    </li>
+  );
+}
+
 /**
  * Shows a gate's payload as one label/value grid. Scalars render as text, string lists as
  * monospace lines; nested data stays behind a toggle. Fields that repeat the summary are skipped.
@@ -320,13 +336,21 @@ function PayloadFacts({ payload, summary }: { payload: Record<string, unknown> |
       if (v.length)
         facts.push([
           `${humanize(k)} (${v.length})`,
-          <ul className="flex flex-col gap-1 font-mono text-[12px]">
-            {v.map((x, i) => (
-              <li key={i} className="break-all">
-                {x}
-              </li>
-            ))}
-          </ul>,
+          v.some((x) => /\s/.test(x.trim())) ? (
+            <ol className="flex flex-col divide-y divide-line text-[13px] leading-relaxed">
+              {v.map((x, i) => (
+                <ProseItem key={i} text={x} />
+              ))}
+            </ol>
+          ) : (
+            <ul className="flex flex-col gap-1 font-mono text-[12px]">
+              {v.map((x, i) => (
+                <li key={i} className="break-all">
+                  {x}
+                </li>
+              ))}
+            </ul>
+          ),
         ]);
     } else rest.push([k, v]);
   }

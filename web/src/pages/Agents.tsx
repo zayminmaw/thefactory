@@ -223,7 +223,7 @@ function AccountPicker({ b, onSwitch }: { b: Backend; onSwitch: () => void }) {
           <Button size="xs" variant="ghost" onClick={() => setAdding(false)}>
             Cancel
           </Button>
-          {name && !valid && <span className="w-full text-xs text-rose-400">Use lowercase letters, digits and dashes; a new name other than default.</span>}
+          {name && !valid && <span className="w-full text-xs text-err">Use lowercase letters, digits and dashes; a new name other than default.</span>}
         </>
       ) : (
         <>

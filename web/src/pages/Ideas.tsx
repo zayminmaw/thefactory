@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, unwrap } from "../api/client";
 import { qk, useCards, useIdea } from "../api/queries";
@@ -23,6 +23,19 @@ export function Ideas() {
   const cards = useCards(pid);
   const [message, setMessage] = useState("");
   const end = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+
+  // The input starts at one line and grows to two as you type, then scrolls.
+  useLayoutEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const cs = getComputedStyle(el);
+    const px = (v: string) => parseFloat(v) || 0;
+    const border = px(cs.borderTopWidth) + px(cs.borderBottomWidth);
+    const max = 2 * (px(cs.lineHeight) || 20) + px(cs.paddingTop) + px(cs.paddingBottom) + border;
+    el.style.height = `${Math.min(el.scrollHeight + border, max)}px`;
+  }, [message]);
 
   useEffect(() => {
     setSessionId(Number(localStorage.getItem(sessionKey(pid))) || undefined);
@@ -76,7 +89,7 @@ export function Ideas() {
         </header>
 
         <div className="flex-1 overflow-y-auto scrollbar-thin">
-          <div className="mx-auto flex max-w-2xl flex-col gap-4 px-6 py-6">
+          <div className="mx-auto box-content flex max-w-2xl flex-col gap-4 px-6 py-6">
             {idea.error && <ErrorNote error={idea.error} />}
             {messages.length === 0 && !busy && (
               <div className="flex flex-col items-center py-10 text-center">
@@ -143,11 +156,12 @@ export function Ideas() {
             submit();
           }}
         >
-          <div className="mx-auto flex max-w-2xl items-end gap-2 rounded-xl border border-line bg-canvas p-2 focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/15">
+          <div className="mx-auto flex max-w-2xl items-end gap-2 rounded-xl border border-line bg-canvas p-1.5 focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/15">
             <textarea
-              rows={2}
+              ref={input}
+              rows={1}
               autoFocus
-              className="min-h-0 resize-none border-0 bg-transparent shadow-none focus:ring-0"
+              className="min-h-0 resize-none overflow-y-auto border-0 bg-transparent shadow-none scrollbar-thin focus:ring-0"
               placeholder={messages.length ? "Reply…" : "Describe your idea…"}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
@@ -170,6 +184,7 @@ export function Ideas() {
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-5">
           <h2 className="flex-1 text-[13px] font-semibold">Draft cards</h2>
           {pending > 0 && <Badge tone="accent">{pending} to review</Badge>}
+          {pending > 1 && <SendAll drafts={drafts.filter((d) => d.is_draft)} />}
         </header>
         <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4 scrollbar-thin">
           {cards.error && <ErrorNote error={cards.error} />}
@@ -185,14 +200,48 @@ export function Ideas() {
   );
 }
 
+/** Sends a draft to To do. */
+const sendDraft = (id: number) => unwrap(api.PATCH("/api/cards/{id}", { params: { path: { id } }, body: { is_draft: false } }));
+
+/** Puts sent cards into the project's cached card list. */
+function putCards(qc: ReturnType<typeof useQueryClient>, sent: Card[]) {
+  if (!sent.length) return;
+  const byId = new Map(sent.map((c) => [c.id, c]));
+  qc.setQueryData<Card[]>(qk.cards(sent[0].project_id), (l) => l?.map((x) => byId.get(x.id) ?? x));
+}
+
+function SendAll({ drafts }: { drafts: Card[] }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const all = useMutation({
+    // One PATCH per draft (there is no bulk endpoint); failures are reported, the rest still go.
+    mutationFn: () =>
+      Promise.allSettled(drafts.map((d) => sendDraft(d.id))),
+    onSuccess: (results) => {
+      const sent = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+      putCards(qc, sent);
+      const failed = results.length - sent.length;
+      toast(
+        failed ? `${sent.length} sent to To do, ${failed} failed` : `${sent.length} cards sent to To do`,
+        failed ? "error" : "ok",
+      );
+    },
+  });
+  return (
+    <Button size="xs" variant="primary" onClick={() => all.mutate()} disabled={all.isPending}>
+      Send all to To do <IconArrowRight size={12} />
+    </Button>
+  );
+}
+
 function DraftCard({ card, allCards }: { card: Card; allCards: Card[] }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [editing, setEditing] = useState(false);
   const promote = useMutation({
-    mutationFn: () => unwrap(api.PATCH("/api/cards/{id}", { params: { path: { id: card.id } }, body: { is_draft: false } })),
+    mutationFn: () => sendDraft(card.id),
     onSuccess: (c) => {
-      qc.setQueryData<Card[]>(qk.cards(c.project_id), (l) => l?.map((x) => (x.id === c.id ? c : x)));
+      putCards(qc, [c]);
       toast(`${c.key} sent to To do`, "ok");
     },
   });

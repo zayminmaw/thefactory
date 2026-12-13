@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyMove, isBlocked, positionAt, raisableTiers, boardColumn, isSpecPending, tierRank } from "./moves";
+import { awaitsMerge, blockState, classifyMove, positionAt, raisableTiers, boardColumn, isSpecPending, tierRank } from "./moves";
 
 const card = (column: string, extra: Record<string, unknown> = {}) =>
   ({ column, held_for: "", is_draft: false, ...extra }) as Parameters<typeof classifyMove>[0];
@@ -34,15 +34,25 @@ describe("positionAt", () => {
   });
 });
 
-describe("isBlocked", () => {
-  it("is blocked only by known cards that are not done", () => {
-    const byId = new Map([
-      [1, { column: "done" as const }],
-      [2, { column: "building" as const }],
-    ]);
-    expect(isBlocked({ blocked_by: [1] }, byId)).toBe(false);
-    expect(isBlocked({ blocked_by: [1, 2] }, byId)).toBe(true);
-    expect(isBlocked({ blocked_by: [99] }, byId)).toBe(false);
+describe("blockState", () => {
+  const byId = new Map([
+    [1, { column: "done" as const, pushed_sha: "", merged: false }],
+    [2, { column: "building" as const, pushed_sha: "", merged: false }],
+    [3, { column: "done" as const, pushed_sha: "abc", merged: false }],
+    [4, { column: "done" as const, pushed_sha: "abc", merged: true }],
+  ]);
+  it("is blocked only by known cards that are unfinished", () => {
+    expect(blockState({ blocked_by: [1] }, byId)).toBe("");
+    expect(blockState({ blocked_by: [1, 2] }, byId)).toBe("card");
+    expect(blockState({ blocked_by: [99] }, byId)).toBe("");
+    expect(blockState({ blocked_by: [4] }, byId)).toBe("");
+  });
+  it("waits for a merge once every blocker is done but one is not merged", () => {
+    expect(blockState({ blocked_by: [3, 4] }, byId)).toBe("merge");
+    expect(blockState({ blocked_by: [3, 2] }, byId)).toBe("card");
+    expect(blockState({ blocked_by: [2, 3] }, byId)).toBe("card");
+    expect(awaitsMerge(byId.get(3)!)).toBe(true);
+    expect(awaitsMerge(byId.get(4)!)).toBe(false);
   });
 });
 

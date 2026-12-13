@@ -113,6 +113,14 @@ paths:
       operationId: runLibrarian
       responses:
         "201": { description: librarian card, content: { application/json: { schema: { $ref: "#/components/schemas/Card" } } } }
+  /api/projects/{id}/merges/check:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: checkMerges
+      description: Fetch now and mark the project's pushed cards whose branches have landed as merged. Cards waiting on them start on the next scheduler tick.
+      responses:
+        "200": { description: what the check found, content: { application/json: { schema: { $ref: "#/components/schemas/MergeCheck" } } } }
+        "404": { $ref: "#/components/responses/Error" }
   /api/projects/{id}/cards:
     parameters: [{ $ref: "#/components/parameters/Id" }]
     get:
@@ -241,6 +249,16 @@ paths:
       responses:
         "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
         "400": { $ref: "#/components/responses/Error" }
+
+  /api/cards/{id}/merged:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: markMerged
+      description: Mark a pushed Done card as merged by hand, for a merge the check cannot see or a pull request closed as no longer needed. Cards waiting on it start on the next scheduler tick.
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /api/artifacts/{id}:
     parameters: [{ $ref: "#/components/parameters/Id" }]
@@ -393,6 +411,12 @@ components:
       type: object
       required: [ok]
       properties: { ok: { type: boolean } }
+    MergeCheck:
+      type: object
+      required: [merged, waiting]
+      properties:
+        merged: { type: array, items: { type: string }, description: keys of cards this check found merged }
+        waiting: { type: array, items: { type: string }, description: keys of cards still pushed and not merged }
     Health:
       type: object
       required: [ok, version]
@@ -582,7 +606,7 @@ components:
         at: { type: integer, format: int64 }
     Run:
       type: object
-      required: [id, project_id, card_id, role, backend, model, attempt, status, exit_code, error, num_turns, started_at, ended_at, cost_estimate_usd, session_id]
+      required: [id, project_id, card_id, role, backend, model, attempt, status, exit_code, error, num_turns, started_at, ended_at, cost_estimate_usd, session_id, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, peak_context_tokens]
       properties:
         id: { type: integer, format: int64 }
         project_id: { type: integer, format: int64 }
@@ -599,6 +623,11 @@ components:
         ended_at: { type: integer, format: int64, nullable: true }
         cost_estimate_usd: { type: number }
         session_id: { type: string }
+        input_tokens: { type: integer, format: int64, description: "Prompt tokens sent as new input, summed over turns" }
+        cache_write_tokens: { type: integer, format: int64, description: "Prompt tokens written to the prompt cache" }
+        cache_read_tokens: { type: integer, format: int64, description: "Prompt tokens read from the prompt cache" }
+        output_tokens: { type: integer, format: int64, description: "Output tokens, thinking included" }
+        peak_context_tokens: { type: integer, format: int64, description: "Largest single-turn prompt" }
     AgentEvent:
       type: object
       required: [kind]
@@ -610,6 +639,7 @@ components:
         skills: { type: array, items: { type: string } }
         reset_at: { type: integer, format: int64 }
         turn: { type: integer }
+        tokens: { type: integer, format: int64, description: "Prompt size of the turn this event starts" }
         result:
           type: object
           properties:
@@ -617,6 +647,14 @@ components:
             error: { type: string }
             text: { type: string }
             cost_usd: { type: number }
+            usage:
+              type: object
+              properties:
+                input_tokens: { type: integer, format: int64 }
+                cache_write_tokens: { type: integer, format: int64 }
+                cache_read_tokens: { type: integer, format: int64 }
+                output_tokens: { type: integer, format: int64 }
+                peak_context_tokens: { type: integer, format: int64 }
             num_turns: { type: integer }
             exit_code: { type: integer }
             cancelled: { type: boolean }
@@ -796,8 +834,15 @@ components:
         cost_usd: { type: number }
     UsageRow:
       type: object
-      required: [role, backend, runs, cost_usd]
-      properties: { role: { type: string }, backend: { type: string }, runs: { type: integer }, cost_usd: { type: number } }
+      required: [role, backend, runs, cost_usd, prompt_tokens, output_tokens, avg_peak_context]
+      properties:
+        role: { type: string }
+        backend: { type: string }
+        runs: { type: integer }
+        cost_usd: { type: number }
+        prompt_tokens: { type: integer, format: int64, description: "Every turn's prompt, summed: new input, cache writes and cache reads" }
+        output_tokens: { type: integer, format: int64 }
+        avg_peak_context: { type: integer, format: int64, description: "Mean of each run's largest prompt, over runs that reported tokens" }
     Metrics:
       type: object
       required: [weeks, usage]

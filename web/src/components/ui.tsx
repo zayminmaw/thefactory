@@ -7,7 +7,7 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(" ");
 }
 
-type Variant = "primary" | "secondary" | "ghost" | "danger-ghost";
+type Variant = "primary" | "secondary" | "ghost" | "danger-ghost" | "danger";
 type Size = "xs" | "sm" | "md";
 
 const VARIANT: Record<Variant, string> = {
@@ -15,6 +15,7 @@ const VARIANT: Record<Variant, string> = {
   secondary: "bg-surface text-ink border border-line shadow-card hover:bg-subtle hover:border-line-strong",
   ghost: "text-ink-muted hover:text-ink hover:bg-subtle border border-transparent",
   "danger-ghost": "text-err hover:bg-err-soft border border-transparent",
+  danger: "bg-err text-white shadow-card hover:bg-err/90 border border-transparent",
 };
 const SIZE: Record<Size, string> = {
   xs: "h-6 px-1.5 text-xs gap-1 rounded",

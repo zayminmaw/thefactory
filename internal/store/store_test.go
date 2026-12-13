@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -109,4 +110,107 @@ func TestSignaturesAndGates(t *testing.T) {
 	if err := s.DecideGate(ctx, g.ID, "approved", "human", ""); err == nil {
 		t.Fatal("deciding twice should fail")
 	}
+}
+
+// CreateCard must keep the fields the engine sets on special cards: the
+// initializer's allow_protected and risk reasons were once dropped on insert.
+func TestCreateCardKeepsProtectedAndReasons(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	p := &Project{Name: "demo", KeyPrefix: "FAC", ClonePath: "/x"}
+	if err := s.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	c := &Card{ProjectID: p.ID, Title: "Init", Kind: KindInitializer, AllowProtected: true, RiskReasons: []string{"high: initializer card"}}
+	if err := s.CreateCard(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetCard(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.AllowProtected || len(got.RiskReasons) != 1 {
+		t.Fatalf("allow_protected=%v reasons=%v", got.AllowProtected, got.RiskReasons)
+	}
+}
+
+// A blocker named twice (by the Ticket Writer and by the initializer rule)
+// is stored and shown once.
+func TestBlockedByDeduped(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	p := &Project{Name: "demo", KeyPrefix: "FAC", ClonePath: "/x"}
+	if err := s.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	a := &Card{ProjectID: p.ID, Title: "A"}
+	if err := s.CreateCard(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	b := &Card{ProjectID: p.ID, Title: "B", BlockedBy: []int64{a.ID, a.ID}}
+	if err := s.CreateCard(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetCard(ctx, b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.BlockedBy) != 1 || got.BlockedBy[0] != a.ID {
+		t.Fatalf("blocked_by = %v", got.BlockedBy)
+	}
+	// Rows written before the fix still hold duplicates; reads drop them.
+	if _, err := s.w.ExecContext(ctx, `UPDATE cards SET blocked_by_json=? WHERE id=?`, fmt.Sprintf("[%d,%d]", a.ID, a.ID), b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = s.GetCard(ctx, b.ID); len(got.BlockedBy) != 1 {
+		t.Fatalf("legacy row: blocked_by = %v", got.BlockedBy)
+	}
+}
+
+// A card that others wait on stays unfinished after it is pushed, until its
+// branch is merged: they start from the default branch and need its work.
+// The same holds for the initializer's hold on its project.
+func TestUnfinishedUntilMerged(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	p := &Project{Name: "demo", KeyPrefix: "FAC", ClonePath: "/x"}
+	if err := s.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	init := &Card{ProjectID: p.ID, Title: "Init", Kind: KindInitializer}
+	noPush := &Card{ProjectID: p.ID, Title: "Done without a push"}
+	for _, c := range []*Card{init, noPush} {
+		if err := s.CreateCard(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noPush.Column = "done"
+	if err := s.UpdateCard(ctx, noPush); err != nil {
+		t.Fatal(err)
+	}
+	check := func(stage string, wantPending, wantGated bool) {
+		t.Helper()
+		pending, err := s.PendingAmong(ctx, []int64{init.ID, noPush.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gated, err := s.GatedProjects(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pending[init.ID] != wantPending || gated[p.ID] != wantGated || pending[noPush.ID] {
+			t.Fatalf("%s: pending=%v gated=%v", stage, pending, gated)
+		}
+	}
+	check("in to do", true, true)
+	init.Column, init.PushedSHA = "done", "abc123"
+	if err := s.UpdateCard(ctx, init); err != nil {
+		t.Fatal(err)
+	}
+	check("pushed", true, true)
+	init.Merged = true
+	if err := s.UpdateCard(ctx, init); err != nil {
+		t.Fatal(err)
+	}
+	check("merged", false, false)
 }

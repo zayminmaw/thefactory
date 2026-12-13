@@ -27,14 +27,22 @@ type Run struct {
 	EndedAt         *int64  `json:"ended_at"`
 	CostEstimateUSD float64 `json:"cost_estimate_usd"`
 	SessionID       string  `json:"session_id"`
+	// Token counts from the CLI. Prompt tokens are split by billing: new
+	// input, written to the prompt cache, read from it.
+	InputTokens       int64 `json:"input_tokens"`
+	CacheWriteTokens  int64 `json:"cache_write_tokens"`
+	CacheReadTokens   int64 `json:"cache_read_tokens"`
+	OutputTokens      int64 `json:"output_tokens"`
+	PeakContextTokens int64 `json:"peak_context_tokens"` // largest single-turn prompt
 }
 
-const runCols = `id, project_id, card_id, role, backend, model, attempt, status, exit_code, error, num_turns, started_at, ended_at, cost_estimate_usd, session_id`
+const runCols = `id, project_id, card_id, role, backend, model, attempt, status, exit_code, error, num_turns, started_at, ended_at, cost_estimate_usd, session_id, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, peak_context_tokens`
 
 func scanRun(sc scanner) (*Run, error) {
 	var r Run
 	var card, exit, ended sql.NullInt64
-	err := sc.Scan(&r.ID, &r.ProjectID, &card, &r.Role, &r.Backend, &r.Model, &r.Attempt, &r.Status, &exit, &r.Error, &r.NumTurns, &r.StartedAt, &ended, &r.CostEstimateUSD, &r.SessionID)
+	err := sc.Scan(&r.ID, &r.ProjectID, &card, &r.Role, &r.Backend, &r.Model, &r.Attempt, &r.Status, &exit, &r.Error, &r.NumTurns, &r.StartedAt, &ended, &r.CostEstimateUSD, &r.SessionID,
+		&r.InputTokens, &r.CacheWriteTokens, &r.CacheReadTokens, &r.OutputTokens, &r.PeakContextTokens)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -70,8 +78,10 @@ func (s *Store) CreateRun(ctx context.Context, r *Run) error {
 func (s *Store) FinishRun(ctx context.Context, r *Run) error {
 	now := Now()
 	r.EndedAt = &now
-	_, err := s.w.ExecContext(ctx, `UPDATE runs SET status=?, exit_code=?, error=?, num_turns=?, ended_at=?, cost_estimate_usd=?, session_id=?, model=? WHERE id=?`,
-		r.Status, r.ExitCode, r.Error, r.NumTurns, now, r.CostEstimateUSD, r.SessionID, r.Model, r.ID)
+	_, err := s.w.ExecContext(ctx, `UPDATE runs SET status=?, exit_code=?, error=?, num_turns=?, ended_at=?, cost_estimate_usd=?, session_id=?, model=?,
+		input_tokens=?, cache_write_tokens=?, cache_read_tokens=?, output_tokens=?, peak_context_tokens=? WHERE id=?`,
+		r.Status, r.ExitCode, r.Error, r.NumTurns, now, r.CostEstimateUSD, r.SessionID, r.Model,
+		r.InputTokens, r.CacheWriteTokens, r.CacheReadTokens, r.OutputTokens, r.PeakContextTokens, r.ID)
 	return err
 }
 

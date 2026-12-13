@@ -54,9 +54,7 @@ func (e *Engine) holdForOverlap(ctx context.Context, se *stageEnv, gen int64, fi
 		if !ok || waiting[c.ID] || slices.Contains(self.BlockedBy, c.ID) {
 			continue
 		}
-		var other struct {
-			Files []string `json:"files"`
-		}
+		var other planOut
 		if json.Unmarshal(blob, &other) != nil {
 			continue
 		}
@@ -74,11 +72,7 @@ func (e *Engine) holdForOverlap(ctx context.Context, se *stageEnv, gen int64, fi
 		return nil
 	}
 	err = e.updateCard(ctx, self.ID, gen, func(c *store.Card) {
-		for _, id := range add {
-			if !slices.Contains(c.BlockedBy, id) {
-				c.BlockedBy = append(c.BlockedBy, id)
-			}
-		}
+		c.BlockedBy = append(c.BlockedBy, add...) // the store drops repeats
 	})
 	if err != nil {
 		return err

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,8 +40,33 @@ func (c *Claude) SignIn() (SignIn, bool) {
 	return SignIn{Key: "claude-login", Argv: []string{c.bin(), "auth", "login"}, Env: c.accountEnv()}, true
 }
 
-// Read-only tools (no writes, no shell).
-var claudeReadTools = []string{"Read", "Glob", "Grep"}
+// Read-only tools (no writes, no shell). WebSearch is allowed in every role.
+var claudeReadTools = []string{"Read", "Glob", "Grep", "WebSearch"}
+
+// claudeEnv trims what every run loads at startup: the account's claude.ai
+// connectors (repo .mcp.json servers still load), the bundled skills and
+// auto memory. Factory roles use none of them, and each costs prompt tokens on
+// every turn. Auto memory would also carry notes between roles, which the
+// Reviewer must not see.
+var claudeEnv = []string{"ENABLE_CLAUDEAI_MCP_SERVERS=false", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"}
+
+// toolSet is the --tools list: the built-in tools a role can use. A tool the
+// model can see but may not call costs prompt tokens and wasted turns.
+// Skill keeps the repo's own skills usable; ToolSearch keeps repo MCP tools
+// deferred instead of loaded upfront.
+func (c *Claude) toolSet(spec RunSpec) []string {
+	tools := append([]string{"Skill", "ToolSearch"}, claudeReadTools...)
+	if spec.Tools == ToolsEdit || spec.Tools == ToolsEditBash {
+		tools = append(tools, "Edit", "Write", "NotebookEdit")
+	}
+	if spec.Tools == ToolsEditBash || len(spec.BashAllow) > 0 {
+		tools = append(tools, "Bash")
+	}
+	if c.Bypass && spec.Tools == ToolsEditBash {
+		tools = append(tools, "WebFetch")
+	}
+	return tools
+}
 
 // Args builds the command line. Exported for adapter tests.
 func (c *Claude) Args(spec RunSpec) []string {
@@ -48,7 +75,10 @@ func (c *Claude) Args(spec RunSpec) []string {
 		prompt = "/" + spec.Skill + " " + prompt
 	}
 	args := []string{"-p", prompt, "--output-format", "stream-json", "--verbose",
-		"--permission-prompts", "none", "--disallowedTools", "AskUserQuestion"}
+		"--permission-prompts", "none", "--disallowedTools", "AskUserQuestion",
+		// User-level settings bring plugins and hooks no role uses. The repo's
+		// own .claude/settings*.json still load.
+		"--setting-sources", "project,local", "--tools", strings.Join(c.toolSet(spec), ",")}
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
 	}
@@ -90,7 +120,7 @@ func (c *Claude) Args(spec RunSpec) []string {
 }
 
 func (c *Claude) Run(ctx context.Context, spec RunSpec) (<-chan Event, error) {
-	env := append(append([]string{"DISABLE_AUTOUPDATER=1"}, c.accountEnv()...), spec.Env...)
+	env := append(append(append([]string{"DISABLE_AUTOUPDATER=1"}, claudeEnv...), c.accountEnv()...), spec.Env...)
 	return runProcess(ctx, c.Runner, spec.Worktree, env, nil, spec.MaxTurns, &claudeParser{msgIDs: map[string]bool{}}, c.bin(), c.Args(spec)...)
 }
 
@@ -98,6 +128,9 @@ func (c *Claude) Run(ctx context.Context, spec RunSpec) (<-chan Event, error) {
 // rate_limit_event, assistant, user, result.
 type claudeParser struct {
 	msgIDs    map[string]bool
+	usage     map[string]claudeUsage // each message's latest usage, for a run that ends without a result
+	peak      int64                  // largest single-turn prompt
+	pending   int64                  // this turn's prompt size, until a visible event carries it
 	result    *Result
 	sessionID string // from system/init, kept for a run that ends without a result
 }
@@ -110,8 +143,10 @@ type claudeLine struct {
 	Error     json.RawMessage `json:"error"`
 	Attempt   int             `json:"attempt"`
 	SessionID string          `json:"session_id"`
+	Usage     claudeUsage     `json:"usage"`
 	Message   struct {
-		ID      string `json:"id"`
+		ID      string      `json:"id"`
+		Usage   claudeUsage `json:"usage"`
 		Content []struct {
 			Type    string          `json:"type"`
 			Text    string          `json:"text"`
@@ -132,6 +167,17 @@ type claudeLine struct {
 	NumTurns         int             `json:"num_turns"`
 	Errors           []string        `json:"errors"`
 }
+
+// claudeUsage is the API's usage object, on each assistant message and,
+// summed over the run, on the result.
+type claudeUsage struct {
+	Input      int64 `json:"input_tokens"`
+	CacheWrite int64 `json:"cache_creation_input_tokens"`
+	CacheRead  int64 `json:"cache_read_input_tokens"`
+	Output     int64 `json:"output_tokens"`
+}
+
+func (u claudeUsage) prompt() int64 { return u.Input + u.CacheWrite + u.CacheRead }
 
 func (p *claudeParser) turns() int { return len(p.msgIDs) }
 
@@ -161,8 +207,19 @@ func (p *claudeParser) Parse(line []byte) []Event {
 		}
 		return nil
 	case "assistant":
+		// One message arrives as several lines (thinking, text, tool use),
+		// each with the same prompt size: count it once, on the first line,
+		// and put it on the turn's first visible event.
 		if l.Message.ID != "" {
+			if p.usage == nil {
+				p.usage = map[string]claudeUsage{}
+			}
+			p.usage[l.Message.ID] = l.Message.Usage
+		}
+		if l.Message.ID != "" && !p.msgIDs[l.Message.ID] {
 			p.msgIDs[l.Message.ID] = true
+			p.pending = l.Message.Usage.prompt()
+			p.peak = max(p.peak, p.pending)
 		}
 		var evs []Event
 		for _, b := range l.Message.Content {
@@ -174,6 +231,9 @@ func (p *claudeParser) Parse(line []byte) []Event {
 			case "tool_use":
 				evs = append(evs, Event{Kind: EvTool, Tool: b.Name, Text: summarizeInput(b.Input), TurnCount: p.turns()})
 			}
+		}
+		if len(evs) > 0 {
+			evs[0].Tokens, p.pending = p.pending, 0
 		}
 		return evs
 	case "user":
@@ -192,6 +252,8 @@ func (p *claudeParser) Parse(line []byte) []Event {
 			CostUSD:    l.TotalCostUSD,
 			SessionID:  l.SessionID,
 			NumTurns:   l.NumTurns,
+			Usage: Usage{Input: l.Usage.Input, CacheWrite: l.Usage.CacheWrite, CacheRead: l.Usage.CacheRead,
+				Output: l.Usage.Output, PeakContext: p.peak},
 		}
 		if !r.OK {
 			// The subtype says why the run ended (error_max_turns, ...). Claude reports some
@@ -230,7 +292,19 @@ func (p *claudeParser) Finish(exitCode int, stderr string) Result {
 		if stderr != "" {
 			msg += ": " + truncate(stderr, 1000)
 		}
-		return Result{Error: msg, NumTurns: p.turns(), SessionID: p.sessionID}
+		// A run stopped at the turn limit, cancelled or crashed prints no
+		// result, yet its turns used tokens: add up each message's usage.
+		// The prompt counts match what the result would have reported; the
+		// output counts are the early values streamed with each message
+		// (measured: 33 against a result's 163), so output is a lower bound.
+		u := Usage{PeakContext: p.peak}
+		for _, m := range p.usage {
+			u.Input += m.Input
+			u.CacheWrite += m.CacheWrite
+			u.CacheRead += m.CacheRead
+			u.Output += m.Output
+		}
+		return Result{Error: msg, NumTurns: p.turns(), SessionID: p.sessionID, Usage: u}
 	}
 	r := *p.result
 	r.SessionID = cmp.Or(r.SessionID, p.sessionID)
@@ -297,20 +371,50 @@ func (c *Claude) Status(ctx context.Context) (Status, error) {
 		return st, nil
 	}
 	var a struct {
-		LoggedIn   bool   `json:"loggedIn"`
-		AuthMethod string `json:"authMethod"`
+		LoggedIn    bool   `json:"loggedIn"`
+		AuthMethod  string `json:"authMethod"`
+		APIProvider string `json:"apiProvider"`
 	}
 	if i := strings.Index(out, "{"); i >= 0 && json.Unmarshal([]byte(out[i:]), &a) == nil {
 		st.SignedIn = a.LoggedIn
-		if a.LoggedIn {
-			st.Detail = "signed in (" + a.AuthMethod + ")"
-		} else {
+		switch {
+		case !a.LoggedIn:
 			st.Detail = "signed out"
+		case c.signInFromUserSettings(a.AuthMethod):
+			// auth status loads user settings; runs do not (--setting-sources
+			// project,local), so every run would fail to sign in.
+			st.SignedIn = false
+			st.Detail = fmt.Sprintf("signed in through user settings (%s, %s), which factory runs do not load: "+
+				"sign in with `claude auth login` or set ANTHROPIC_API_KEY instead", a.AuthMethod, a.APIProvider)
+		default:
+			st.Detail = "signed in (" + a.AuthMethod + ")"
 		}
 	} else {
 		st.Detail = "could not read auth status"
 	}
 	return st, nil
+}
+
+// signInFromUserSettings reports a sign-in that can only come from user
+// settings.json, never read by runs: an apiKeyHelper, or a third-party
+// provider (Bedrock, Vertex, ...) whose CLAUDE_CODE_USE_* switch is not in
+// the environment runs get. A key from `claude auth login` or
+// ANTHROPIC_API_KEY ("api_key") does not depend on settings.
+func (c *Claude) signInFromUserSettings(method string) bool {
+	switch method {
+	case "api_key_helper":
+		return true
+	case "third_party":
+		env := c.Runner.Env
+		if !c.Runner.Sandboxed() {
+			env = append(os.Environ(), env...)
+		}
+		return !slices.ContainsFunc(env, func(kv string) bool {
+			k, v, _ := strings.Cut(kv, "=")
+			return strings.HasPrefix(k, "CLAUDE_CODE_USE_") && v != "" && v != "0" && v != "false"
+		})
+	}
+	return false
 }
 
 // Check runs a tiny prompt with no tools.

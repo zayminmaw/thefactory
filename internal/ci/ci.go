@@ -47,7 +47,8 @@ var DefaultTimeouts = map[string]time.Duration{
 	"test": 20 * time.Minute, "build": 15 * time.Minute,
 }
 
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+// ShellQuote quotes s as one POSIX shell word.
+func ShellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // Steps returns the commands to run in order, skipping empty ones.
 func Steps(c config.Commands, o Options) [][2]string {
@@ -55,7 +56,7 @@ func Steps(c config.Commands, o Options) [][2]string {
 	if o.Fast && c.TestRelated != "" && len(o.ChangedFiles) > 0 {
 		var q []string
 		for _, f := range o.ChangedFiles {
-			q = append(q, shellQuote(f))
+			q = append(q, ShellQuote(f))
 		}
 		test = strings.ReplaceAll(c.TestRelated, "{files}", strings.Join(q, " "))
 	}

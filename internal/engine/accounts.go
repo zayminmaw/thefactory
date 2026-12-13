@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"thefactory/internal/backend"
+	"thefactory/internal/ci"
 )
 
 // SignInView is a vendor sign-in command for the user to run themselves.
@@ -45,9 +46,10 @@ func (e *Engine) signInView(name string) *SignInView {
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./:=@%+,-]+$`)
 
+// shellQuote leaves words that need no quoting bare, so the shown command reads cleanly.
 func shellQuote(s string) string {
 	if shellSafe.MatchString(s) {
 		return s
 	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return ci.ShellQuote(s)
 }

@@ -80,7 +80,7 @@ func (c *Codex) Args(spec RunSpec, schemaPath, lastMsgPath string) []string {
 
 func (c *Codex) Run(ctx context.Context, spec RunSpec) (<-chan Event, error) {
 	acct := c.accountEnv()
-	if err := makeAccountDir(ctx, c.Runner, acct); err != nil {
+	if err := makeAccountDir(ctx, c.Runner, "codex", c.account()); err != nil {
 		return nil, err
 	}
 	var schemaPath string
@@ -262,7 +262,7 @@ func (c *Codex) Status(ctx context.Context) (Status, error) {
 	}
 	st.Installed = true
 	st.Version = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), "codex-cli"))
-	if err := makeAccountDir(ctx, c.Runner, env); err != nil {
+	if err := makeAccountDir(ctx, c.Runner, "codex", st.Account); err != nil {
 		st.Detail = err.Error()
 		return st, nil
 	}

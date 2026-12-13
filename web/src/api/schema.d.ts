@@ -170,6 +170,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{id}/merges/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Fetch now and mark the project's pushed cards whose branches have landed as merged. Cards waiting on them start on the next scheduler tick. */
+        post: operations["checkMerges"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{id}/cards": {
         parameters: {
             query?: never;
@@ -398,6 +417,25 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["unlockTests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cards/{id}/merged": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Mark a pushed Done card as merged by hand, for a merge the check cannot see or a pull request closed as no longer needed. Cards waiting on it start on the next scheduler tick. */
+        post: operations["markMerged"];
         delete?: never;
         options?: never;
         head?: never;
@@ -685,6 +723,12 @@ export interface components {
         Ok: {
             ok: boolean;
         };
+        MergeCheck: {
+            /** @description keys of cards this check found merged */
+            merged: string[];
+            /** @description keys of cards still pushed and not merged */
+            waiting: string[];
+        };
         Health: {
             ok: boolean;
             version: string;
@@ -913,6 +957,31 @@ export interface components {
             ended_at: number | null;
             cost_estimate_usd: number;
             session_id: string;
+            /**
+             * Format: int64
+             * @description Prompt tokens sent as new input, summed over turns
+             */
+            input_tokens: number;
+            /**
+             * Format: int64
+             * @description Prompt tokens written to the prompt cache
+             */
+            cache_write_tokens: number;
+            /**
+             * Format: int64
+             * @description Prompt tokens read from the prompt cache
+             */
+            cache_read_tokens: number;
+            /**
+             * Format: int64
+             * @description Output tokens, thinking included
+             */
+            output_tokens: number;
+            /**
+             * Format: int64
+             * @description Largest single-turn prompt
+             */
+            peak_context_tokens: number;
         };
         AgentEvent: {
             /** @enum {string} */
@@ -924,11 +993,28 @@ export interface components {
             /** Format: int64 */
             reset_at?: number;
             turn?: number;
+            /**
+             * Format: int64
+             * @description Prompt size of the turn this event starts
+             */
+            tokens?: number;
             result?: {
                 ok?: boolean;
                 error?: string;
                 text?: string;
                 cost_usd?: number;
+                usage?: {
+                    /** Format: int64 */
+                    input_tokens?: number;
+                    /** Format: int64 */
+                    cache_write_tokens?: number;
+                    /** Format: int64 */
+                    cache_read_tokens?: number;
+                    /** Format: int64 */
+                    output_tokens?: number;
+                    /** Format: int64 */
+                    peak_context_tokens?: number;
+                };
                 num_turns?: number;
                 exit_code?: number;
                 cancelled?: boolean;
@@ -1160,6 +1246,18 @@ export interface components {
             backend: string;
             runs: number;
             cost_usd: number;
+            /**
+             * Format: int64
+             * @description Every turn's prompt, summed: new input, cache writes and cache reads
+             */
+            prompt_tokens: number;
+            /** Format: int64 */
+            output_tokens: number;
+            /**
+             * Format: int64
+             * @description Mean of each run's largest prompt, over runs that reported tokens
+             */
+            avg_peak_context: number;
         };
         Metrics: {
             weeks: components["schemas"]["WeeklyMetric"][];
@@ -1534,6 +1632,29 @@ export interface operations {
                     "application/json": components["schemas"]["Card"];
                 };
             };
+        };
+    };
+    checkMerges: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description what the check found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MergeCheck"];
+                };
+            };
+            404: components["responses"]["Error"];
         };
     };
     listCards: {
@@ -1946,6 +2067,30 @@ export interface operations {
                 };
             };
             400: components["responses"]["Error"];
+        };
+    };
+    markMerged: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ok"];
+                };
+            };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
         };
     };
     getArtifact: {

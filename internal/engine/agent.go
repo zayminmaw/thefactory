@@ -311,6 +311,8 @@ loop:
 	res.Result = *result
 	run.NumTurns = result.NumTurns
 	run.CostEstimateUSD = result.CostUSD
+	u := result.Usage
+	run.InputTokens, run.CacheWriteTokens, run.CacheReadTokens, run.OutputTokens, run.PeakContextTokens = u.Input, u.CacheWrite, u.CacheRead, u.Output, u.PeakContext
 	run.SessionID = result.SessionID
 	code := result.ExitCode
 	run.ExitCode = &code

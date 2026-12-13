@@ -25,14 +25,14 @@ import { COLUMN_LABEL, COLUMNS, MODAL_COLUMNS, type Card, type Column, type Gate
 import { Spinner, TierBadge } from "../components/Badges";
 import { CardDrawer } from "../components/CardDrawer";
 import { NewCardDialog } from "../components/NewCardDialog";
-import { IconAlert, IconArrowRight, IconBoard, IconLock, IconPlus } from "../components/icons";
+import { IconAlert, IconArrowRight, IconBoard, IconLock, IconPlus, IconRefresh } from "../components/icons";
 import { useToast } from "../components/Toast";
 import { Badge, Button, cx, EmptyState, ErrorNote, Loading } from "../components/ui";
 import { humanize } from "../lib/format";
 import { GATE_LABEL, gateReason } from "../lib/gates";
 import { useHotkeys, useProject, useProjectId } from "../hooks";
 import { latestRunKey, type LatestRuns } from "../live/stream";
-import { applyMove, boardColumn, classifyMove, isBlocked, isSpecPending, positionAt, sortCards, type MoveVerdict } from "../lib/moves";
+import { applyMove, awaitsMerge, blockState, boardColumn, classifyMove, isSpecPending, positionAt, sortCards, type BlockState, type MoveVerdict } from "../lib/moves";
 import { rememberProject } from "./Home";
 
 /**
@@ -100,6 +100,7 @@ export function Board() {
 
   const all = cards.data ?? [];
   const byId = useMemo(() => new Map(all.map((c) => [c.id, c])), [all]);
+  const unmerged = all.some(awaitsMerge);
   const labels = useMemo(() => [...new Set(all.flatMap((c) => c.labels))].sort(), [all]);
   const visible = useMemo(
     () =>
@@ -117,6 +118,15 @@ export function Board() {
   }, [visible]);
   const flat = useMemo(() => COLUMNS.flatMap((c) => byColumn.get(c) ?? []), [byColumn]);
 
+  const checkMerges = useMutation({
+    mutationFn: () => unwrap(api.POST("/api/projects/{id}/merges/check", { params: { path: { id: pid } } })),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: qk.cards(pid) });
+      if (r.merged.length) toast(`Merged: ${r.merged.join(", ")}. Cards waiting on ${r.merged.length > 1 ? "them" : "it"} start shortly.`, "ok");
+      if (r.waiting.length) toast(`Not merged yet: ${r.waiting.join(", ")}.`, "info");
+      if (!r.merged.length && !r.waiting.length) toast("No pushed cards are waiting for a merge.", "info");
+    },
+  });
   const move = useMutation({
     mutationFn: ({ card, to, position }: MoveVars) =>
       unwrap(api.POST("/api/cards/{id}/move", { params: { path: { id: card.id } }, body: { to_column: to, position } })),
@@ -265,6 +275,15 @@ export function Board() {
           </Button>
         )}
         <span className="flex-1" />
+        {unmerged && (
+          <Button
+            onClick={() => checkMerges.mutate()}
+            disabled={checkMerges.isPending}
+            title="Fetch now and mark pushed cards you have merged, so the cards waiting on them can start"
+          >
+            {checkMerges.isPending ? <Spinner /> : <IconRefresh size={14} />} Check for merges
+          </Button>
+        )}
         <span className="hidden items-center gap-1.5 text-xs text-ink-faint xl:flex">
           <kbd>n</kbd> new <kbd>j</kbd>
           <kbd>k</kbd> move <kbd>↵</kbd> open
@@ -337,7 +356,7 @@ export function Board() {
                   card={dragging}
                   run={latest.data?.[dragging.id]}
                   gate={gateByCard.get(dragging.id)}
-                  blocked={isBlocked(dragging, byId)}
+                  blocked={blockState(dragging, byId)}
                   overlay
                 />
               </div>
@@ -506,7 +525,7 @@ function ColumnView(props: {
                   card={c}
                   run={props.latest[c.id]}
                   gate={props.gateByCard.get(c.id)}
-                  blocked={isBlocked(c, props.byId)}
+                  blocked={blockState(c, props.byId)}
                   selected={props.selected === c.id}
                   onOpen={props.onOpen}
                 />
@@ -544,7 +563,7 @@ const SortableCard = memo(function SortableCard({
   card: Card;
   run?: LatestRun;
   gate?: Gate;
-  blocked: boolean;
+  blocked: BlockState;
   selected: boolean;
   onOpen: (id: number) => void;
 }) {
@@ -580,7 +599,7 @@ export const CardChip = memo(function CardChip({
   card: Card;
   run?: LatestRun;
   gate?: Gate;
-  blocked: boolean;
+  blocked: BlockState;
   selected?: boolean;
   overlay?: boolean;
 }) {
@@ -625,11 +644,16 @@ export const CardChip = memo(function CardChip({
         </div>
       ) : null}
 
-      {(blocked || card.held_for || card.is_draft || card.merged || card.kind !== "normal" || card.labels.length > 0) && (
+      {(blocked || card.held_for || card.is_draft || card.merged || awaitsMerge(card) || card.kind !== "normal" || card.labels.length > 0) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1">
-          {blocked && (
+          {blocked === "card" && (
             <Badge tone="warn" title="Waiting on a card that is not Done">
               Blocked
+            </Badge>
+          )}
+          {blocked === "merge" && (
+            <Badge tone="info" title="The cards it waits on are Done. It starts once you merge their branches (checked every 5 minutes, or use Check for merges). If a merge is not detected, use Mark merged in that card's menu.">
+              Waits for merge
             </Badge>
           )}
           {card.held_for && (
@@ -639,6 +663,11 @@ export const CardChip = memo(function CardChip({
           )}
           {card.is_draft && <Badge>Draft</Badge>}
           {card.merged && <Badge tone="ok">Merged</Badge>}
+          {awaitsMerge(card) && (
+            <Badge tone="warn" title="Pushed. Open and merge its pull request; cards waiting on it start after that. If the merge is not detected, or you closed the pull request, use Mark merged in the card's menu.">
+              Not merged
+            </Badge>
+          )}
           {card.kind !== "normal" && <Badge tone="accent">{card.kind}</Badge>}
           {card.labels.map((l) => (
             <span key={l} className="text-[11px] text-ink-faint">

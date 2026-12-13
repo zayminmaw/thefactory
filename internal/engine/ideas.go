@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"thefactory/internal/board"
 	"thefactory/internal/bus"
 	"thefactory/internal/store"
 )
@@ -145,14 +146,14 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 	for _, tc := range out.Cards {
 		c := &store.Card{ProjectID: p.ID, Title: tc.Title, Description: tc.Description, Type: tc.Type, Priority: tc.Priority, IsDraft: true}
 		for _, a := range tc.AC {
-			c.AC = append(c.AC, store.AC{Given: a.Given, When: a.When, Then: a.Then})
+			c.AC = append(c.AC, a.toStore())
 		}
 		for _, t := range tc.BlockedByTitles {
 			if bid, ok := byTitle[strings.ToLower(t)]; ok {
 				c.BlockedBy = append(c.BlockedBy, bid)
 			}
 		}
-		if initializer != nil {
+		if initializer != nil { // the store drops repeats
 			c.BlockedBy = append(c.BlockedBy, initializer.ID)
 		}
 		if err := e.CreateCard(ctx, c); err != nil {
@@ -168,6 +169,9 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 	if len(failed) > 0 {
 		reply += "\n\n(These cards could not be created: " + strings.Join(failed, "; ") + ".)"
 	}
+	if initializer != nil && strings.TrimSpace(out.Initializer.Stack) != "" {
+		reply += "\n\n(" + e.applyInitializer(ctx, initializer.ID, out) + ")"
+	}
 	if strings.TrimSpace(out.ProjectMD) != "" && initializer != nil {
 		if _, err := e.saveArtifact(ctx, initializer.ID, res.RunID, "project_md", "project.md (from idea chat)", []byte(out.ProjectMD), ""); err != nil {
 			reply += "\n\n(The project.md draft could not be saved: " + err.Error() + ". Ask again to regenerate it.)"
@@ -177,4 +181,82 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 	if err := e.Store.UpdateIdeaSession(ctx, is); err != nil {
 		e.Log.Error("ticket writer: save reply", "session", id, "err", err)
 	}
+}
+
+// maxInitializerExtraAC caps the Ticket Writer's criteria on top of the fixed
+// three, so the card stays one session's work.
+const maxInitializerExtraAC = 3
+
+// applyInitializer writes the stack the idea chat settled on into the open
+// initializer card, keeping its fixed duties and criteria and the human's
+// own edits. It only
+// rewrites a card that has not started, so a run never sees its spec change
+// underneath it. It returns a note for the Ticket Writer's reply.
+func (e *Engine) applyInitializer(ctx context.Context, id int64, out ticketsOut) string {
+	unlock := e.lockCard(id)
+	defer unlock()
+	c, err := e.Store.GetCard(ctx, id)
+	if err != nil {
+		return "The stack could not be written into the initializer card: " + err.Error()
+	}
+	if c.Column != board.ToDo || c.RunState == "running" || c.HeldFor != "" {
+		return fmt.Sprintf("%s has already started, so the stack was not written into it. Send it back to To do to update it.", c.Key)
+	}
+	c.Description = withInitializerStack(c.Description, out.Initializer.Stack)
+	ac := initializerAC()
+	// The Ticket Writer sometimes restates a criterion already on the card.
+	// One with the same Given and When is a repeat (the Spec Checker flags it
+	// as a duplicate), so it is dropped.
+	seen := map[string]int{} // scenario -> index in ac
+	for i, a := range ac {
+		seen[acScenario(a.Given, a.When)] = i
+	}
+	// The human's criteria stay; one with a fixed criterion's scenario
+	// replaces it. The Ticket Writer's criteria from earlier turns go: this
+	// turn's restate the stack as it stands now.
+	for _, a := range c.AC {
+		if a.Source != "" {
+			continue
+		}
+		a.ID, a.Key = 0, ""
+		k := acScenario(a.Given, a.When)
+		if i, ok := seen[k]; ok {
+			if ac[i].Source == store.ACFactory {
+				ac[i] = a
+			}
+			continue
+		}
+		seen[k] = len(ac)
+		ac = append(ac, a)
+	}
+	extra := 0
+	for _, a := range out.Initializer.AC {
+		k := acScenario(a.Given, a.When)
+		if _, ok := seen[k]; ok || extra == maxInitializerExtraAC {
+			continue
+		}
+		seen[k] = len(ac)
+		extra++
+		s := a.toStore()
+		s.Source = store.ACTicketWriter
+		ac = append(ac, s)
+	}
+	if err := e.Store.UpdateCard(ctx, c); err != nil {
+		return "The stack could not be written into " + c.Key + ": " + err.Error()
+	}
+	if err := e.Store.SetAC(ctx, id, ac); err != nil {
+		return "The stack's criteria could not be written into " + c.Key + ": " + err.Error()
+	}
+	if fresh, err := e.Store.GetCard(ctx, id); err == nil {
+		e.publishCard(fresh)
+	}
+	return fmt.Sprintf("%s %q now names this stack and scaffolds it before the other cards.", c.Key, c.Title)
+}
+
+// acScenario normalizes a criterion's Given and When for duplicate checks.
+func acScenario(given, when string) string {
+	norm := func(s string) string {
+		return strings.Join(strings.Fields(strings.ToLower(strings.TrimRight(strings.TrimSpace(s), "."))), " ")
+	}
+	return norm(given) + "\x00" + norm(when)
 }

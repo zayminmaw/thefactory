@@ -57,6 +57,7 @@ func (s *Server) Router() http.Handler {
 		r.Post("/projects/{id}/baseline", s.background("baseline", e.Baseline))
 		r.Post("/projects/{id}/onboard", s.background("onboard", e.Onboard))
 		r.Post("/projects/{id}/librarian", getStatus(http.StatusCreated, e.RunLibrarianNow))
+		r.Post("/projects/{id}/merges/check", get(e.CheckMergesNow))
 		r.Get("/projects/{id}/cards", get(func(ctx context.Context, id int64) ([]*store.Card, error) { return st.ListCards(ctx, id) }))
 		r.Post("/projects/{id}/cards", s.createCard)
 		r.Get("/projects/{id}/metrics", get(e.Metrics))
@@ -75,6 +76,7 @@ func (s *Server) Router() http.Handler {
 		r.Post("/cards/{id}/retry", act(e.RetryCard))
 		r.Post("/cards/{id}/cancel", act(invalidOnErr(e.CancelCardRun)))
 		r.Post("/cards/{id}/unlock-tests", act(e.UnlockTests))
+		r.Post("/cards/{id}/merged", act(e.MarkMergedByHand))
 
 		r.Get("/artifacts/{id}", s.getArtifact)
 		r.Get("/artifacts/{id}/files/*", s.getArtifactFile)

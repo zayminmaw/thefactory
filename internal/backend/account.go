@@ -3,12 +3,10 @@ package backend
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"path/filepath"
-	"strings"
 	"sync"
-	"time"
 
+	"thefactory/internal/config"
 	"thefactory/internal/sandbox"
 )
 
@@ -17,14 +15,12 @@ import (
 // CODEX_HOME. The factory sets the variable and never opens the folder.
 // The default account is the CLI's own folder (~/.claude, ~/.codex).
 
-const defaultAccount = "default" // config.DefaultAccount
-
 var accountEnvVar = map[string]string{"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
 
 // AccountDir is the config folder of a named account, e.g. ~/.claude-work.
 // It is empty for the default account and for backends without accounts.
 func AccountDir(backend, account, home string) string {
-	if _, ok := accountEnvVar[backend]; !ok || account == "" || account == defaultAccount {
+	if _, ok := accountEnvVar[backend]; !ok || account == "" || account == config.DefaultAccount {
 		return ""
 	}
 	return filepath.Join(home, "."+backend+"-"+account)
@@ -70,22 +66,14 @@ func (a *accountHolder) SetAccount(name string) {
 func (a *accountHolder) account() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return cmp.Or(a.name, defaultAccount)
+	return cmp.Or(a.name, config.DefaultAccount)
 }
 
 // makeAccountDir creates a named account's folder as the agent user. Codex
 // refuses to start when CODEX_HOME does not exist; claude creates its own.
-func makeAccountDir(ctx context.Context, rn *sandbox.Runner, env []string) error {
-	if len(env) == 0 {
-		return nil
-	}
-	_, dir, _ := strings.Cut(env[0], "=")
-	out, code, err := rn.Run(ctx, "/", nil, 30*time.Second, nil, "mkdir", "-p", dir)
-	if err != nil {
-		return err
-	}
-	if code != 0 {
-		return fmt.Errorf("could not create %s: %s", dir, strings.TrimSpace(out))
+func makeAccountDir(ctx context.Context, rn *sandbox.Runner, backend, account string) error {
+	if dir := AccountDir(backend, account, rn.Home()); dir != "" {
+		return rn.MkdirAll(ctx, dir)
 	}
 	return nil
 }
