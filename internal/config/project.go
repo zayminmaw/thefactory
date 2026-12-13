@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -132,6 +133,12 @@ func ParseProject(b []byte) (Project, error) {
 			return p, fmt.Errorf("factory.yaml: roles.%s.effort: %w", name, err)
 		}
 	}
+	if err := checkPatterns("protected_paths", p.ProtectedPaths); err != nil {
+		return p, err
+	}
+	if err := checkPatterns("risk.high_paths", p.Risk.HighPaths); err != nil {
+		return p, err
+	}
 	if p.Risk.MediumIf.FilesOver == 0 {
 		p.Risk.MediumIf.FilesOver = 10
 	}
@@ -139,6 +146,16 @@ func ParseProject(b []byte) (Project, error) {
 		p.Risk.MediumIf.LinesOver = 300
 	}
 	return p, nil
+}
+
+// checkPatterns rejects glob patterns doublestar cannot parse.
+func checkPatterns(field string, patterns []string) error {
+	for i, pat := range patterns {
+		if !doublestar.ValidatePattern(pat) {
+			return fmt.Errorf("factory.yaml: %s[%d]: invalid glob pattern %q", field, i, pat)
+		}
+	}
+	return nil
 }
 
 // mergeRole fills zero fields of r from d. A YAML mapping replaces the whole

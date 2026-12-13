@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -148,22 +149,43 @@ func (e *Engine) wsProject(p *store.Project) workspace.Project {
 	return workspace.Project{Name: p.Name, Upstream: up, DefaultBranch: p.DefaultBranch}
 }
 
-// projectConfig loads factory.yaml from dir (a worktree or the clone). When
-// the repo has none yet, the draft saved during setup is used.
-func (e *Engine) projectConfig(p *store.Project, dir string) config.Project {
+// loadProjectConfig loads factory.yaml from dir (a worktree or the clone).
+// When the repo has none yet, the draft saved during setup is used, and
+// without a draft the defaults. A file that exists but cannot be read or
+// parsed is an error.
+func (e *Engine) loadProjectConfig(p *store.Project, dir string) (config.Project, error) {
 	if dir != "" {
-		if cfg, ok, err := config.LoadProject(dir); err == nil && ok {
-			return cfg
-		} else if err != nil {
-			e.Log.Warn("factory.yaml invalid; using draft", "project", p.Name, "err", err)
+		cfg, ok, err := config.LoadProject(dir)
+		if err != nil {
+			return config.DefaultProject(), err
+		}
+		if ok {
+			return cfg, nil
 		}
 	}
-	if b, err := os.ReadFile(e.draftConfigPath(p)); err == nil {
-		if cfg, err := config.ParseProject(b); err == nil {
-			return cfg
-		}
+	b, err := os.ReadFile(e.draftConfigPath(p))
+	if errors.Is(err, fs.ErrNotExist) {
+		return config.DefaultProject(), nil
 	}
-	return config.DefaultProject()
+	if err != nil {
+		return config.DefaultProject(), fmt.Errorf("setup draft of factory.yaml: %w", err)
+	}
+	cfg, err := config.ParseProject(b)
+	if err != nil {
+		return config.DefaultProject(), fmt.Errorf("setup draft of %w", err)
+	}
+	return cfg, nil
+}
+
+// projectConfig is loadProjectConfig for background callers that have no
+// card or request to report to: an invalid config is logged and the defaults
+// are used. Stages call loadProjectConfig and stop instead.
+func (e *Engine) projectConfig(p *store.Project, dir string) config.Project {
+	cfg, err := e.loadProjectConfig(p, dir)
+	if err != nil {
+		e.Log.Warn("project config invalid; using defaults", "project", p.Name, "err", err)
+	}
+	return cfg
 }
 
 func (e *Engine) draftDir(p *store.Project) string {

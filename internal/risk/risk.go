@@ -35,13 +35,16 @@ var DefaultHighPaths = []string{
 
 var testPatterns = []string{"**/*_test.*", "**/*.test.*", "**/*.spec.*", "**/test/**", "**/tests/**", "**/__tests__/**", "**/e2e/**", "**/spec/**"}
 
+// match returns the first pattern that matches p. An invalid pattern counts
+// as a match: rules may only raise a tier, so a broken rule must not pass
+// silently. config.ParseProject rejects invalid patterns at load time.
 func match(patterns []string, p string) (string, bool) {
 	for _, pat := range patterns {
-		if ok, _ := doublestar.Match(pat, p); ok {
+		if ok, err := doublestar.Match(pat, p); ok || err != nil {
 			return pat, true
 		}
 		// "dir/**" should also match files directly at "dir".
-		if ok, _ := doublestar.Match(strings.TrimPrefix(pat, "**/"), p); ok {
+		if ok, err := doublestar.Match(strings.TrimPrefix(pat, "**/"), p); ok || err != nil {
 			return pat, true
 		}
 	}

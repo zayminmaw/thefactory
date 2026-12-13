@@ -307,3 +307,44 @@ func TestChangelog(t *testing.T) {
 		t.Fatal(doc)
 	}
 }
+
+// An invalid factory.yaml in the repo is reported during setup and replaced
+// by the onboarding draft, not silently ignored.
+func TestInvalidRepoConfigGoesThroughOnboarding(t *testing.T) {
+	h := newHarness(t, nil)
+	os.MkdirAll(filepath.Join(h.src, ".factory"), 0o755)
+	os.WriteFile(filepath.Join(h.src, ".factory", "factory.yaml"), []byte("version: 1\nprotected_paths: [\"secrets/[ab\"]\n"), 0o644)
+	git(t, h.src, "add", ".")
+	git(t, h.src, "commit", "-q", "-m", "bad config")
+	p := h.project()
+	cards, _ := h.e.Store.ListCards(h.ctx, p.ID)
+	if len(cards) != 1 || cards[0].Kind != "setup" {
+		t.Fatalf("want a setup card, got %+v", cards)
+	}
+	if d := cards[0].Description; !strings.Contains(d, "is invalid") || !strings.Contains(d, "invalid glob pattern") {
+		t.Fatalf("setup card does not explain the invalid config: %q", d)
+	}
+	if g := h.gate(cards[0].ID, "setup_approval"); !strings.Contains(g.Summary, "invalid") {
+		t.Fatalf("setup gate summary: %q", g.Summary)
+	}
+}
+
+// A card whose worktree holds an invalid factory.yaml stops in Needs you
+// with the parse error instead of running on the defaults.
+func TestInvalidWorktreeConfigStopsCard(t *testing.T) {
+	h := newHarness(t, nil)
+	p := h.project()
+	os.MkdirAll(filepath.Join(h.src, ".factory"), 0o755)
+	os.WriteFile(filepath.Join(h.src, ".factory", "factory.yaml"), []byte("version: 1\nrisk:\n  high_paths: [\"src/{a,b\"]\n"), 0o644)
+	git(t, h.src, "add", ".")
+	git(t, h.src, "commit", "-q", "-m", "bad config")
+	c := h.newCard(p, "Add feature")
+	h.waitFor("card stopped", func() bool { return h.card(c.ID).Column == board.NeedsYou })
+	g, err := h.e.Store.OpenGateForCard(h.ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(g.Summary+string(g.Payload), "invalid glob pattern") {
+		t.Fatalf("gate does not carry the parse error: %+v", g)
+	}
+}

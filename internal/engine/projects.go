@@ -109,8 +109,11 @@ func (e *Engine) setupProject(ctx context.Context, id int64) {
 		return
 	}
 	// A repo that already has .factory/factory.yaml needs no onboarding scan:
-	// check its hooks and baseline, then start.
-	if _, ok, err := config.LoadProject(e.WS.RepoPath(p.Name)); ok && err == nil {
+	// check its hooks and baseline, then start. A file that cannot be loaded
+	// goes through onboarding, which drafts a replacement for the human to
+	// review; Onboard tells the scanner and the setup card why.
+	_, ok, err := config.LoadProject(e.WS.RepoPath(p.Name))
+	if err == nil && ok {
 		hooks := FindRepoHooks(e.WS.RepoPath(p.Name))
 		e.updateProject(ctx, id, func(p *store.Project) { p.Settings.HooksFound = hooks })
 		e.setStatus(ctx, id, "ready", "")
@@ -119,7 +122,11 @@ func (e *Engine) setupProject(ctx context.Context, id int64) {
 		}
 		return
 	}
-	e.setStatus(ctx, id, "onboarding", "scanning the repo")
+	if err != nil {
+		e.setStatus(ctx, id, "onboarding", "the repo's .factory/factory.yaml is invalid ("+err.Error()+"); scanning the repo to draft a replacement")
+	} else {
+		e.setStatus(ctx, id, "onboarding", "scanning the repo")
+	}
 	if err := e.Onboard(ctx, id); err != nil {
 		e.setStatus(ctx, id, "error", "onboarding failed: "+err.Error())
 		return
@@ -134,7 +141,20 @@ func (e *Engine) Onboard(ctx context.Context, id int64) error {
 		return err
 	}
 	repo := e.WS.RepoPath(p.Name)
-	cfg := e.projectConfig(p, repo)
+	sections := []section{e.repoSummary(ctx, repo), {Title: "Existing agent instructions", Body: existingInstructions(repo)}}
+	cfgDir, invalid := repo, ""
+	if _, _, lerr := config.LoadProject(repo); lerr != nil {
+		// The scan drafts the replacement, so the draft or the defaults
+		// configure this run.
+		cfgDir = ""
+		invalid = "The repo's .factory/factory.yaml is invalid (" + lerr.Error() + "); the drafted factory.yaml replaces it. "
+		sections = append(sections, section{Title: "Invalid .factory/factory.yaml",
+			Body: "The repo's existing factory.yaml failed to load: " + lerr.Error() + "\nPropose a corrected factory.yaml that keeps its intent."})
+	}
+	cfg, err := e.loadProjectConfig(p, cfgDir)
+	if err != nil {
+		return err
+	}
 	// Wait for the planner's backend to have a slot.
 	release, err := e.acquire(ctx, otherJob("onboard", id), cfg, []string{RoleOnboard})
 	if err != nil {
@@ -142,7 +162,7 @@ func (e *Engine) Onboard(ctx context.Context, id int64) error {
 	}
 	res, err := e.runAgent(ctx, agentReq{Project: p, Cfg: cfg, Role: RoleOnboard, Dir: repo,
 		Prompt:   "Scan this existing repository and propose thefactory's setup.",
-		Sections: []section{e.repoSummary(ctx, repo), {Title: "Existing agent instructions", Body: existingInstructions(repo)}}})
+		Sections: sections})
 	release()
 	if err != nil {
 		return err
@@ -160,7 +180,7 @@ func (e *Engine) Onboard(ctx context.Context, id int64) error {
 		return err
 	}
 	c := &store.Card{ProjectID: id, Title: "Set up thefactory for " + p.Name, Kind: store.KindSetup, Type: "chore", Priority: 0, AllowProtected: true,
-		RiskTier: board.TierHigh, RiskReasons: []string{"high: setup card (writes .factory/)"}, Description: "Review the onboarding scan in Project setup, edit factory.yaml and the memory files, then approve to commit them on factory/setup and push.",
+		RiskTier: board.TierHigh, RiskReasons: []string{"high: setup card (writes .factory/)"}, Description: invalid + "Review the onboarding scan in Project setup, edit factory.yaml and the memory files, then approve to commit them on factory/setup and push.",
 		AC: []store.AC{{Given: "the setup branch", When: "it is merged", Then: ".factory/factory.yaml and .factory/memory/ exist"}}}
 	if err := e.CreateCard(ctx, c); err != nil {
 		return err
@@ -168,7 +188,11 @@ func (e *Engine) Onboard(ctx context.Context, id int64) error {
 	ob2, _ := json.Marshal(ob)
 	e.artifact(ctx, c.ID, res.RunID, "onboarding", "onboarding.json", ob2, "")
 	unlock := e.lockCard(c.ID)
-	err = e.escalate(ctx, c, "setup_approval", board.Done, "review the onboarding scan and approve the setup files", map[string]any{"hooks_found": hooks})
+	msg := "review the onboarding scan and approve the setup files"
+	if invalid != "" {
+		msg = "the repo's .factory/factory.yaml is invalid: review the drafted replacement and approve the setup files"
+	}
+	err = e.escalate(ctx, c, "setup_approval", board.Done, msg, map[string]any{"hooks_found": hooks})
 	unlock()
 	if err != nil {
 		return err
@@ -308,7 +332,15 @@ func (e *Engine) Baseline(ctx context.Context, id int64) error {
 		e.Runner.Git(context.Background(), e.WS.RepoPath(p.Name), "branch", "-D", workspace.Branch(key))
 		unlock()
 	}()
-	cfg := e.projectConfig(p, wt)
+	cfg, err := e.loadProjectConfig(p, wt)
+	if err != nil {
+		// Baseline runs only during setup. When the repo's factory.yaml is
+		// invalid, onboarding has drafted its replacement, so check the
+		// commands that will be committed.
+		if cfg, err = e.loadProjectConfig(p, ""); err != nil {
+			return err
+		}
+	}
 	res := ci.Run(ctx, e.Runner, wt, cfg.Commands, ci.Options{})
 	_, err = e.updateProject(ctx, id, func(p *store.Project) {
 		p.Settings.BaselineGreen = res.OK

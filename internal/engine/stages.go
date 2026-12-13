@@ -76,7 +76,9 @@ func (e *Engine) ensureWorktree(ctx context.Context, se *stageEnv, gen int64) er
 		return err
 	}
 	se.wt = wt
-	se.cfg = e.projectConfig(se.proj, wt)
+	if se.cfg, err = e.loadProjectConfig(se.proj, wt); err != nil {
+		return err
+	}
 	if created {
 		if out, err := e.WS.RunHook(ctx, wt, "after_create", se.cfg.Hooks.AfterCreate, 10*time.Minute); err != nil {
 			e.artifact(ctx, se.card.ID, 0, "ci_log", "after_create hook", []byte(out), "")
@@ -184,7 +186,9 @@ func (e *Engine) stageSpecCheck(ctx context.Context, cardID, gen int64) error {
 		return err
 	}
 	repo := e.WS.RepoPath(se.proj.Name)
-	se.cfg = e.projectConfig(se.proj, repo)
+	if se.cfg, err = e.loadProjectConfig(se.proj, repo); err != nil {
+		return err
+	}
 	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleSpecChecker, Dir: repo,
 		Prompt:   "Check whether this card is ready to plan and build. Return pass, or the questions a human must answer first.",
 		Sections: []section{e.threadSection(ctx, cardID), e.repoSummary(ctx, repo), e.memorySection(repo, cardText(se.card))}})
@@ -573,7 +577,11 @@ func (e *Engine) stageBuilding(ctx context.Context, cardID, gen int64) error {
 	}
 	gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: %s", se.card.Key, se.card.Title))
 	e.WS.RunHook(ctx, se.wt, "after_run", se.cfg.Hooks.AfterRun, time.Minute)
-	se.cfg = e.projectConfig(se.proj, se.wt) // the initializer may have just written factory.yaml
+	cfg, err := e.loadProjectConfig(se.proj, se.wt) // the initializer may have just written factory.yaml
+	if err != nil {
+		return e.guardStop(ctx, cardID, gen, board.Building, err)
+	}
+	se.cfg = cfg
 	if err := e.guardChecks(ctx, se); err != nil {
 		return e.guardStop(ctx, cardID, gen, board.Building, err)
 	}
@@ -804,7 +812,11 @@ func (e *Engine) stageVerifying(ctx context.Context, cardID, gen int64) error {
 	if err := e.rebase(ctx, se, gen); err != nil {
 		return err
 	}
-	se.cfg = e.projectConfig(se.proj, se.wt)
+	cfg, err := e.loadProjectConfig(se.proj, se.wt)
+	if err != nil {
+		return e.guardStop(ctx, cardID, gen, board.Verifying, err)
+	}
+	se.cfg = cfg
 	if err := e.guardChecks(ctx, se); err != nil {
 		return e.guardStop(ctx, cardID, gen, board.Verifying, err)
 	}

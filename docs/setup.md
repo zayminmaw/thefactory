@@ -14,7 +14,8 @@
 3. The factory drafts `.factory/factory.yaml` and `.factory/memory/` (project, architecture, conventions) for the user to edit on one screen.
 4. **Baseline check.** The factory runs CI on the default branch. If it is red, it creates a "Fix baseline" card at the top of Ready and dispatches nothing else until that card is Done. Without a green baseline, the Fixer cannot tell its failures from old ones.
 5. The setup files are committed on the setup card's branch (`factory/<KEY>`) and pushed after the user approves (high tier, because they touch `.factory/`). Until that branch is merged, cards use the saved drafts as their `factory.yaml`.
-6. If the scan finds repo hooks (`.claude/settings.json`) or MCP servers (`.mcp.json`), nothing is dispatched until the user confirms them, because `claude -p` runs them without a prompt.
+6. A repo that already has a valid `.factory/factory.yaml` skips the scan and goes straight to the baseline check. If the file exists but fails to load, the project still goes through the scan. The banner, the setup card and the approval gate say why, and the drafted `factory.yaml` replaces the broken one when the setup branch is merged.
+7. If the scan finds repo hooks (`.claude/settings.json`) or MCP servers (`.mcp.json`), nothing is dispatched until the user confirms them, because `claude -p` runs them without a prompt.
 
 ## Greenfield project
 

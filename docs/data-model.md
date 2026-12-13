@@ -76,4 +76,6 @@ hooks:
   before_remove: ""
 ```
 
+Path patterns (`risk.high_paths`, `protected_paths`) are doublestar globs. A pattern that does not parse is rejected when `factory.yaml` loads. A card whose worktree holds a `factory.yaml` that cannot be loaded stops in Needs you with the error; it never falls back to defaults. If a malformed pattern reaches the risk rules anyway, it counts as a match, so it raises the tier rather than passing silently.
+
 Factory-wide settings (ports, concurrency, tier-to-model mapping, retention) live in a separate file, `/data/settings.yaml` in the volume, not in the target repo.

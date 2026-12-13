@@ -48,3 +48,18 @@ func TestSettingsValidate(t *testing.T) {
 		t.Fatal("unknown tier should fail")
 	}
 }
+
+func TestProjectRejectsBadPattern(t *testing.T) {
+	for _, y := range []string{
+		"version: 1\nprotected_paths: [\"secrets/[ab\"]\n",
+		"version: 1\nrisk:\n  high_paths: [\"src/{a,b\"]\n",
+	} {
+		_, err := ParseProject([]byte(y))
+		if err == nil || !strings.Contains(err.Error(), "invalid glob pattern") {
+			t.Fatalf("%q: want invalid glob error, got %v", y, err)
+		}
+	}
+	if _, err := ParseProject([]byte("version: 1\nprotected_paths: [\"infra/**\", \"*.pem\"]\n")); err != nil {
+		t.Fatalf("valid patterns rejected: %v", err)
+	}
+}
