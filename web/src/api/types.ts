@@ -6,6 +6,8 @@ type S = components["schemas"];
 
 export type Project = S["Project"];
 export type NewProject = S["NewProject"];
+export type Source = S["Source"];
+export type SourceList = S["SourceList"];
 export type Card = S["Card"];
 export type CardPatch = S["CardPatch"];
 export type CardType = S["CardType"];

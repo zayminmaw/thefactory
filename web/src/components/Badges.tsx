@@ -45,9 +45,10 @@ export const BACKEND_STATE_LABEL: Record<BackendState, string> = {
   rate_limited: "rate limited",
   signed_out: "signed out",
   not_installed: "not installed",
+  disabled: "off",
 };
 
-export const BACKEND_TONE: Record<BackendState, Tone> = { ready: "ok", busy: "accent", rate_limited: "warn", signed_out: "err", not_installed: "neutral" };
+export const BACKEND_TONE: Record<BackendState, Tone> = { ready: "ok", busy: "accent", rate_limited: "warn", signed_out: "err", not_installed: "neutral", disabled: "neutral" };
 
 const DOT: Record<Tone, string> = { neutral: "bg-ink-faint", accent: "bg-accent", ok: "bg-ok", warn: "bg-warn", err: "bg-err", info: "bg-info" };
 

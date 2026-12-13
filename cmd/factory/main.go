@@ -47,10 +47,16 @@ func main() {
 		err = serve(os.Args[min(2, len(os.Args)):])
 	case "gitd":
 		err = runGitd(os.Args[2:])
+	case "add":
+		err = runAdd(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "factory add:", err)
+			os.Exit(1)
+		}
 	case "version":
 		fmt.Println(version)
 	default:
-		err = fmt.Errorf("unknown command %q (serve, gitd, version)", cmd)
+		err = fmt.Errorf("unknown command %q (serve, gitd, add, version)", cmd)
 	}
 	if err != nil {
 		slog.Error("fatal", "err", err)
@@ -87,12 +93,13 @@ func serve(args []string) error {
 	agentUser := fs.String("agent-user", env("FACTORY_AGENT_USER", ""), "OS user for agent work (empty: current user)")
 	gitdSocket := fs.String("gitd", env("FACTORY_GITD_SOCKET", ""), "gitd socket (empty: push in-process; dev only)")
 	gitdDir := fs.String("gitd-dir", env("FACTORY_GITD_DIR", ""), "gitd mirror directory")
+	sources := fs.String("sources", env("FACTORY_SOURCES", "/mnt/source"), "folder holding the user's repos (the New project picker lists them)")
 	fake := fs.Bool("fake-backends", os.Getenv("FACTORY_FAKE_BACKENDS") == "1", "use scripted fake backends (testing)")
 	fs.Parse(args)
 
 	// Git and agents run with other working directories, so relative paths
 	// (e.g. -data ./.dev-data) must be resolved once, here.
-	for _, p := range []*string{dataDir, skillsDir, smoke, gitdDir, settingsPath} {
+	for _, p := range []*string{dataDir, skillsDir, smoke, gitdDir, settingsPath, sources} {
 		if *p != "" {
 			abs, err := filepath.Abs(*p)
 			if err != nil {
@@ -165,6 +172,7 @@ func serve(args []string) error {
 	pv := preview.New(runner, settings.PreviewPorts.From, settings.PreviewPorts.To)
 	e := engine.New(st, b, settings, backs, ws, runner, pusher, pv)
 	e.SettingsPath = *settingsPath
+	e.SourceRoot = *sources
 	if _, err := os.Stat(*smoke); err == nil {
 		e.SmokeScript = *smoke
 	} else {

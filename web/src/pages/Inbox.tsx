@@ -10,7 +10,7 @@ import { useToast } from "../components/Toast";
 import { Badge, Button, cx, Disclosure, EmptyState, ErrorNote, Facts, Loading, type Tone } from "../components/ui";
 import { useHotkeys, useProjectId } from "../hooks";
 import { humanize, timeAgo } from "../lib/format";
-import { GATE_LABEL, gateButtons, gateCause, gateDetail, gateEvidence, gateHasDetail, gateHeadline, repeatsSummary, type Evidence, type GateButton } from "../lib/gates";
+import { GATE_LABEL, gateButtons, gateCause, gateDetail, gateEvidence, gateHasDetail, gateHeadline, gateReason, repeatsSummary, type Evidence, type GateButton } from "../lib/gates";
 
 const GATE_TONE: Record<GateKind, Tone> = {
   spec_questions: "warn",
@@ -127,6 +127,7 @@ function GateDetail({ gate, listed, approveRef }: { gate: Gate; listed?: Card; a
 
   const c = listed ?? fetched.data;
   const noteUsed = buttons.some((b) => b.usesNote);
+  const heading = c?.title ?? gateHeadline(gate.summary);
   return (
     <div className="mx-auto flex max-w-4xl flex-col gap-5 px-8 py-6">
       <header className="flex flex-col gap-2">
@@ -146,8 +147,8 @@ function GateDetail({ gate, listed, approveRef }: { gate: Gate; listed?: Card; a
             </Link>
           )}
         </div>
-        <h2 className="text-xl font-semibold tracking-tight">{c?.title ?? gateHeadline(gate.summary)}</h2>
-        {gate.summary && <Why summary={gate.summary} />}
+        <h2 className="text-xl font-semibold tracking-tight">{heading}</h2>
+        {gate.summary && (gateHasDetail(gate.summary) || gateReason(gate.summary, Infinity) !== heading) && <Why summary={gate.summary} />}
         <PayloadFacts payload={gate.payload} summary={gate.summary} />
       </header>
 
@@ -300,29 +301,39 @@ function SetupEvidence({ projectId }: { projectId: number }) {
   );
 }
 
-/** Shows the scalar fields of a gate's payload; nested data stays behind a toggle. Fields that repeat the summary are skipped. */
+/** Internal ids (proposal_id, run_id, ...) mean nothing to the reader; the page already links what matters. */
+const isInternalId = (k: string) => k === "id" || k.endsWith("_id");
+
+/**
+ * Shows a gate's payload as one label/value grid. Scalars render as text, string lists as
+ * monospace lines; nested data stays behind a toggle. Fields that repeat the summary are skipped.
+ */
 function PayloadFacts({ payload, summary }: { payload: Record<string, unknown> | undefined; summary: string }) {
   if (!payload) return null;
-  const entries = Object.entries(payload).filter(([, v]) => !(typeof v === "string" && repeatsSummary(v, summary)));
-  if (!entries.length) return null;
-  const scalars = entries.filter(([, v]) => ["string", "number", "boolean"].includes(typeof v) && v !== "") as [string, string | number | boolean][];
-  const lists = entries.filter(([, v]) => Array.isArray(v) && v.every((x) => typeof x === "string")) as [string, string[]][];
-  const rest = entries.filter(([k]) => !scalars.some(([s]) => s === k) && !lists.some(([s]) => s === k));
+  const entries = Object.entries(payload).filter(([k, v]) => !isInternalId(k) && !(typeof v === "string" && repeatsSummary(v, summary)));
+  const facts: [ReactNode, ReactNode][] = [];
+  const rest: [string, unknown][] = [];
+  for (const [k, v] of entries) {
+    if (["string", "number", "boolean"].includes(typeof v)) {
+      if (v !== "") facts.push([humanize(k), String(v)]);
+    } else if (Array.isArray(v) && v.every((x) => typeof x === "string")) {
+      if (v.length)
+        facts.push([
+          `${humanize(k)} (${v.length})`,
+          <ul className="flex flex-col gap-1 font-mono text-[12px]">
+            {v.map((x, i) => (
+              <li key={i} className="break-all">
+                {x}
+              </li>
+            ))}
+          </ul>,
+        ]);
+    } else rest.push([k, v]);
+  }
+  if (!facts.length && !rest.length) return null;
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-3.5">
-      {scalars.length > 0 && <Facts items={scalars.map(([k, v]) => [humanize(k), String(v)] as [ReactNode, ReactNode])} />}
-      {lists.map(([k, v]) =>
-        v.length ? (
-          <div key={k} className="text-[13px]">
-            <b className="text-xs font-medium text-ink-muted">{humanize(k)}</b>
-            <ul className="mt-1 list-disc pl-5">
-              {v.map((x, i) => (
-                <li key={i}>{x}</li>
-              ))}
-            </ul>
-          </div>
-        ) : null,
-      )}
+    <div className="flex flex-col gap-3 rounded-lg border border-line bg-surface px-4 py-3">
+      {facts.length > 0 && <Facts items={facts} />}
       {rest.length > 0 && (
         <details>
           <summary className="cursor-pointer text-xs text-ink-muted">More details</summary>

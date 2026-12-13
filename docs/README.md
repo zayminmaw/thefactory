@@ -11,7 +11,7 @@ The design of thefactory, split by topic. These docs are the source of truth: wh
 | [Board](board.md) | Columns, card lifecycle, card fields, scheduler rules |
 | [Roles](roles.md) | Agent roles, rules that keep them honest, model mapping |
 | [Risk and gates](risk-and-gates.md) | Risk tiers and the gates in Needs you |
-| [Workspace](workspace.md) | The factory's clone, worktrees, skills injection, adapter contract |
+| [Workspace](workspace.md) | Adding a project (repo picker, `factory add`), the factory's clone, worktrees, skills injection, adapter contract |
 | [Memory](memory.md) | Persistent memory in the repo, run data in SQLite, the Librarian |
 | [Setup](setup.md) | First run, existing projects, greenfield projects |
 | [Verification](verification.md) | Local CI, Fixer loop, preview and Playwright |

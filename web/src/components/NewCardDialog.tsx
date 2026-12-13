@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, errorMessage, unwrap } from "../api/client";
+import { api, unwrap } from "../api/client";
 import { qk } from "../api/queries";
 import type { ACInput, Card, CardType } from "../api/types";
 import { CARD_TYPES, parseLabels } from "../lib/cardForm";
 import { ACEditor } from "./CardEditor";
 import { Modal } from "./Modal";
-import { Button, Field } from "./ui";
+import { Button, ErrorNote, Field } from "./ui";
 
 export function NewCardDialog({ projectId, onClose }: { projectId: number; onClose: () => void }) {
   const qc = useQueryClient();
@@ -65,7 +65,7 @@ export function NewCardDialog({ projectId, onClose }: { projectId: number; onClo
           </Field>
         </div>
         <ACEditor acs={acs} onChange={setAcs} />
-        {create.error && <p className="text-[13px] text-err">{errorMessage(create.error)}</p>}
+        {create.error && <ErrorNote error={create.error} />}
         <div className="flex justify-end gap-2 border-t border-line pt-4">
           <Button variant="ghost" onClick={onClose}>
             Cancel

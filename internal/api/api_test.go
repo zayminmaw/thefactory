@@ -134,6 +134,7 @@ func TestAPIMatchesOpenAPI(t *testing.T) {
 	c, src := newContract(t)
 	c.do("GET", "/api/health", nil, 200)
 	c.do("GET", "/api/projects", nil, 200)
+	c.do("GET", "/api/sources", nil, 200)
 	c.do("POST", "/api/projects", map[string]any{"name": "Bad Name!", "source_path": src}, 400)
 	var p struct{ ID int64 }
 	json.Unmarshal(c.do("POST", "/api/projects", map[string]any{"name": "demo", "source_path": src}, 201), &p)

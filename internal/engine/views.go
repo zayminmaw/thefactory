@@ -151,6 +151,8 @@ type SettingsPatch struct {
 	Models       map[string]map[string]string `json:"models"`
 	Efforts      map[string]map[string]string `json:"efforts"`
 	StallMinutes *int                         `json:"stall_minutes"`
+	// DisabledBackends replaces the list of turned-off backends when present.
+	DisabledBackends *[]string `json:"disabled_backends"`
 }
 
 func (e *Engine) PatchSettings(p SettingsPatch) (config.Settings, error) {
@@ -178,6 +180,19 @@ func (e *Engine) PatchSettings(p SettingsPatch) (config.Settings, error) {
 	}
 	if err := s.Validate(); err != nil {
 		return e.Settings, invalid("%s", err)
+	}
+	if p.DisabledBackends != nil {
+		off := []string{}
+		for _, b := range *p.DisabledBackends {
+			if _, ok := e.Backends[b]; !ok {
+				return s, invalid("unknown backend %s", b)
+			}
+			if !slices.Contains(off, b) {
+				off = append(off, b)
+			}
+		}
+		slices.Sort(off)
+		s.DisabledBackends = off
 	}
 	if p.StallMinutes != nil {
 		if *p.StallMinutes < 1 {

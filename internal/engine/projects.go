@@ -36,8 +36,21 @@ type NewProject struct {
 
 // CreateProject registers a project and starts cloning plus onboarding (or
 // the greenfield flow) in the background.
+//
+// Only the source is required. A blank name comes from the folder or URL; a
+// blank branch from the repo (main, master, else the checked-out branch); a
+// source repo with no commits starts greenfield.
 func (e *Engine) CreateProject(ctx context.Context, np NewProject) (*store.Project, error) {
+	np.RepoURL, np.SourcePath = strings.TrimSpace(np.RepoURL), strings.TrimSpace(np.SourcePath)
 	np.Name = strings.ToLower(strings.TrimSpace(np.Name))
+	if np.Name == "" {
+		switch {
+		case np.SourcePath != "":
+			np.Name = projectName(filepath.Base(np.SourcePath))
+		case np.RepoURL != "":
+			np.Name = projectName(strings.TrimSuffix(filepath.Base(strings.TrimRight(np.RepoURL, "/")), ".git"))
+		}
+	}
 	if !nameRe.MatchString(np.Name) {
 		return nil, invalid("name must be lowercase letters, digits, dot, dash or underscore")
 	}
@@ -48,22 +61,33 @@ func (e *Engine) CreateProject(ctx context.Context, np NewProject) (*store.Proje
 		if fi, err := os.Stat(np.SourcePath); err != nil || !fi.IsDir() {
 			return nil, invalid("source_path %s is not a mounted directory", np.SourcePath)
 		}
-		if _, err := os.Stat(filepath.Join(np.SourcePath, ".git")); err != nil && !np.Greenfield {
-			return nil, invalid("source_path %s is not a git repository", np.SourcePath)
+		gitDir, ok := resolveGitDir(np.SourcePath)
+		if !ok {
+			if fi, err := os.Stat(filepath.Join(np.SourcePath, ".git")); err == nil && !fi.IsDir() {
+				return nil, invalid("source_path %s is a worktree or submodule whose git directory is not visible to the factory; mount the main repo instead", np.SourcePath)
+			}
+			if !np.Greenfield {
+				return nil, invalid("source_path %s is not a git repository", np.SourcePath)
+			}
+		}
+		if ok {
+			current, head, err := readHead(gitDir)
+			if err != nil {
+				return nil, invalid("can't read the git HEAD of %s: %v", np.SourcePath, err)
+			}
+			if head == "" && noCommits(gitDir) {
+				np.Greenfield = true // nothing to clone or scan yet
+			}
+			if np.DefaultBranch == "" {
+				np.DefaultBranch = suggestBranch(gitDir, current)
+			}
 		}
 	}
 	if np.DefaultBranch == "" {
 		np.DefaultBranch = "main"
 	}
 	if np.KeyPrefix == "" {
-		k := strings.ToUpper(regexp.MustCompile(`[^a-zA-Z]`).ReplaceAllString(np.Name, ""))
-		if len(k) > 4 {
-			k = k[:4]
-		}
-		if k == "" {
-			k = "FAC"
-		}
-		np.KeyPrefix = k
+		np.KeyPrefix = defaultKeyPrefix(np.Name)
 	}
 	p := &store.Project{Name: np.Name, KeyPrefix: strings.ToUpper(np.KeyPrefix), RepoURL: np.RepoURL, SourcePath: np.SourcePath,
 		DefaultBranch: np.DefaultBranch, ClonePath: e.WS.RepoPath(np.Name), Status: "cloning",
@@ -164,7 +188,7 @@ func (e *Engine) Onboard(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	res, err := e.runAgent(ctx, agentReq{Project: p, Cfg: cfg, Role: RoleOnboard, Dir: repo,
+	res, err := e.runAgent(ctx, agentReq{Job: otherJob("onboard", id), Project: p, Cfg: cfg, Role: RoleOnboard, Dir: repo,
 		Prompt:   "Scan this existing repository and propose thefactory's setup.",
 		Sections: sections})
 	release()
@@ -551,8 +575,9 @@ func (e *Engine) cleanWorktrees(ctx context.Context) {
 
 // acquire waits for backend slots for a non-card job (onboarding, ideas).
 func (e *Engine) acquire(ctx context.Context, key jobKey, cfg config.Project, rolesNeeded []string) (func(), error) {
-	need := e.slotsFor(nil, cfg, rolesNeeded, false)
-	for !e.tryClaim(key, need) {
+	// Resolve the backends on every try: one turned off while we wait never
+	// becomes ready, and its roles move to the other.
+	for !e.tryClaim(key, e.slotsFor(nil, cfg, rolesNeeded, false)) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

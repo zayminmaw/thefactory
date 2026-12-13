@@ -51,7 +51,13 @@ type Settings struct {
 	Network      Network                      `yaml:"network" json:"network"`
 	DockerSocket bool                         `yaml:"docker_socket" json:"docker_socket"`
 	ColumnModes  map[string]string            `yaml:"column_modes" json:"column_modes"` // column -> auto|manual
+	// DisabledBackends lists agent CLIs the user turned off. The scheduler never starts a run on one;
+	// roles set to it fall back to an enabled backend.
+	DisabledBackends []string `yaml:"disabled_backends,omitempty" json:"disabled_backends"`
 }
+
+// BackendEnabled reports whether the user has left a backend on.
+func (s Settings) BackendEnabled(name string) bool { return !slices.Contains(s.DisabledBackends, name) }
 
 func DefaultSettings() Settings {
 	return Settings{

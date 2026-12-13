@@ -28,6 +28,12 @@ paths:
       responses:
         "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
         "400": { $ref: "#/components/responses/Error" }
+  /api/sources:
+    get:
+      operationId: listSources
+      description: Git repos in the mounted source folder (and one level below), for the New project picker and `factory add`.
+      responses:
+        "200": { description: sources, content: { application/json: { schema: { $ref: "#/components/schemas/SourceList" } } } }
   /api/projects/{id}:
     parameters: [{ $ref: "#/components/parameters/Id" }]
     get:
@@ -405,14 +411,34 @@ components:
         created_at: { type: integer, format: int64 }
     NewProject:
       type: object
-      required: [name]
+      description: Give repo_url or source_path. Everything else is optional and derived from the repo.
       properties:
-        name: { type: string }
+        name: { type: string, description: "Default: the folder or URL name, lower-cased" }
         repo_url: { type: string }
-        source_path: { type: string, description: "A repo bind-mounted under /mnt/source" }
-        default_branch: { type: string }
+        source_path: { type: string, description: "A repo bind-mounted under /mnt/source; see /api/sources" }
+        default_branch: { type: string, description: "Default: main, then master, then the source repo's checked-out branch" }
         key_prefix: { type: string }
         greenfield: { type: boolean }
+    SourceList:
+      type: object
+      required: [root, sources]
+      properties:
+        root: { type: string, description: "The folder scanned, as the server sees it" }
+        sources: { type: array, items: { $ref: "#/components/schemas/Source" } }
+    Source:
+      type: object
+      required: [name, path, rel, branch, current_branch, head, empty, has_config, key_prefix, project_id]
+      properties:
+        name: { type: string, description: Suggested project name }
+        path: { type: string, description: The source_path to create the project with }
+        rel: { type: string, description: Path under the root }
+        branch: { type: string, description: Suggested default branch }
+        current_branch: { type: string, description: "Checked out in the user's repo; empty when detached" }
+        head: { type: string, description: "HEAD commit; empty when the repo has no commits" }
+        empty: { type: boolean, description: "No commits yet: the project starts greenfield" }
+        has_config: { type: boolean, description: ".factory/factory.yaml exists, so there is no onboarding scan" }
+        key_prefix: { type: string, description: Suggested card key prefix }
+        project_id: { type: integer, format: int64, nullable: true, description: A project already using this repo }
     ProjectPatch:
       type: object
       properties:
@@ -639,10 +665,11 @@ components:
         note: { type: string }
     Backend:
       type: object
-      required: [name, state, version, detail, running, limit]
+      required: [name, state, enabled, version, detail, running, limit]
       properties:
         name: { type: string }
-        state: { type: string, enum: [ready, busy, rate_limited, signed_out, not_installed] }
+        state: { type: string, enum: [ready, busy, rate_limited, signed_out, not_installed, disabled] }
+        enabled: { type: boolean, description: "False when the user turned this backend off; no run starts on it." }
         version: { type: string }
         detail: { type: string }
         running: { type: integer }
@@ -655,7 +682,7 @@ components:
       properties: { ok: { type: boolean }, error: { type: string } }
     Settings:
       type: object
-      required: [port, concurrency, models, efforts, tiers, effort_levels, retention, preview_ports, stall_minutes, docker_socket, exposed]
+      required: [port, concurrency, models, efforts, tiers, effort_levels, retention, preview_ports, stall_minutes, docker_socket, exposed, disabled_backends]
       properties:
         port: { type: integer }
         tiers: { type: array, description: "Model tiers roles name; models and efforts are keyed by these.", items: { type: string } }
@@ -677,6 +704,7 @@ components:
         stall_minutes: { type: integer }
         docker_socket: { type: boolean }
         exposed: { type: boolean }
+        disabled_backends: { type: array, items: { type: string }, description: "Backends the user turned off." }
     SettingsPatch:
       type: object
       properties:
@@ -686,6 +714,7 @@ components:
         models: { type: object, additionalProperties: { type: object, additionalProperties: { type: string } } }
         efforts: { type: object, description: "backend -> tier -> reasoning effort, one of the backend's effort_levels. Empty uses the CLI default.", additionalProperties: { type: object, additionalProperties: { type: string } } }
         stall_minutes: { type: integer, minimum: 1 }
+        disabled_backends: { type: array, items: { type: string }, description: "Replaces the list of turned-off backends. Roles set to one fall back to an enabled backend; runs already going finish." }
     Setup:
       type: object
       required: [project, files, onboarding, hooks_found, baseline_green, baseline_log, setup_card_id, gate_id]

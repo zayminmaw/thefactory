@@ -1,15 +1,18 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import type { FriendlyError } from "../lib/errors";
 import { IconAlert, IconCheck } from "./icons";
-import { cx } from "./ui";
+import { cx, RawError } from "./ui";
 
 type Kind = "error" | "info" | "ok";
+/** A plain line, or an error from describeError (title, hint, raw). */
+type Body = string | FriendlyError;
 interface ToastItem {
   id: number;
-  text: string;
+  body: Body;
   kind: Kind;
 }
 
-const Ctx = createContext<(text: string, kind?: Kind) => void>(() => {});
+const Ctx = createContext<(body: Body, kind?: Kind) => void>(() => {});
 
 export function useToast() {
   return useContext(Ctx);
@@ -18,19 +21,20 @@ export function useToast() {
 let next = 1;
 
 // Module-level emitter so code outside React (the QueryClient's MutationCache) can toast.
-let emit: ((text: string, kind?: Kind) => void) | null = null;
+let emit: ((body: Body, kind?: Kind) => void) | null = null;
 
 /** Shows a toast from outside the component tree. A no-op until ToastProvider mounts. */
-export function showToast(text: string, kind?: Kind) {
-  emit?.(text, kind);
+export function showToast(body: Body, kind?: Kind) {
+  emit?.(body, kind);
 }
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
-  const push = useCallback((text: string, kind: Kind = "info") => {
+  const push = useCallback((body: Body, kind: Kind = "info") => {
     const id = next++;
-    setItems((l) => [...l.slice(-3), { id, text, kind }]);
-    setTimeout(() => setItems((l) => l.filter((t) => t.id !== id)), kind === "error" ? 7000 : 3500);
+    setItems((l) => [...l.slice(-3), { id, body, kind }]);
+    const long = typeof body !== "string" && (body.raw || body.hint);
+    setTimeout(() => setItems((l) => l.filter((t) => t.id !== id)), kind === "error" ? (long ? 12000 : 7000) : 3500);
   }, []);
   useEffect(() => {
     emit = push;
@@ -54,7 +58,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <span className={cx("mt-0.5 shrink-0", t.kind === "error" ? "text-err" : t.kind === "ok" ? "text-ok" : "text-info")}>
               {t.kind === "error" ? <IconAlert /> : <IconCheck />}
             </span>
-            <span className="min-w-0 break-words">{t.text}</span>
+            {typeof t.body === "string" ? (
+              <span className="min-w-0 break-words">{t.body}</span>
+            ) : (
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="font-medium break-words">{t.body.title}</span>
+                {t.body.hint && <span className="text-ink-muted">{t.body.hint}</span>}
+                {t.body.raw && <RawError text={t.body.raw} className="mt-1 cursor-text select-text" />}
+              </span>
+            )}
           </div>
         ))}
       </div>

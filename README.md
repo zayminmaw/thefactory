@@ -22,8 +22,8 @@ open http://localhost:7777
 
 1. **Sign in to the agents.** Open **Agents** and start a sign-in terminal. It runs the vendor's own command: `claude auth login`, `claude setup-token` or `codex login --device-auth`. You finish sign-in in your browser. thefactory never reads, stores or relays your credentials; the CLIs keep them in their own folders on the `agent-home` volume. For Codex device login, first turn on device-code sign-in in your ChatGPT security settings. Instead of a subscription, you can put `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in a `.env` file; that usage is billed to your API account.
 2. **Add a project.**
-   - *Local repo:* put it, or a symlink to it, under `./sources`. You can also set `FACTORY_SOURCE=~/code`. Then add the project with source path `/mnt/source/<name>`. Card branches (`factory/<KEY>`) are pushed back into that repo, never to the branch you have checked out.
-   - *Remote repo:* put an SSH deploy key with write access at `keys/id_ed25519` (optionally `keys/known_hosts`) and add the project with its SSH URL. Only the `factory-git` user inside the container can read the key.
+   - *Local repo:* keep it under `./sources`, or set `FACTORY_SOURCE=~/code` in `.env` so the factory sees your whole code folder. (A symlink to a folder outside it does not work: the container cannot follow it.) Then choose **New project** and pick the repo, like opening a folder in an editor. Or, from a terminal inside the repo, run `factory add .` (install it with `make install`). Card branches (`factory/<KEY>`) are pushed back into that repo, never to the branch you have checked out.
+   - *Remote repo:* put an SSH deploy key with write access at `keys/id_ed25519` (optionally `keys/known_hosts`), then choose **New project › Clone from a URL**, or run `factory add --url` in a clone of it. Only the `factory-git` user inside the container can read the key.
 3. **Review the setup.** For an existing repo, the factory scans it and drafts `.factory/factory.yaml` and `.factory/memory/`. It also runs your CI on the default branch. Edit the drafts in **Project setup**, then approve. The setup branch is pushed; merge it when you're ready.
 4. **Write a card** with acceptance criteria and drag it to **Ready**.
 
@@ -31,7 +31,7 @@ To try it on a small sample app:
 
 ```sh
 examples/setup-sample.sh        # creates ./sources/hello-web as a git repo
-# then add a project with source path /mnt/source/hello-web
+# then pick hello-web in New project, or: cd sources/hello-web && factory add .
 ```
 
 ## Risk and gates

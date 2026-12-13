@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { RunEvent } from "../api/types";
 import { buildSteps, formatCost, summarizeTools, type Step } from "../lib/runEvents";
 import { Markdown } from "./Markdown";
-import { Chevron, cx } from "./ui";
+import { Chevron, cx, ErrorText } from "./ui";
 
 /** Readable run log: text shown, tool calls folded, result with cost. */
 export function RunLog({ events, live }: { events: RunEvent[]; live?: boolean }) {
@@ -151,7 +151,7 @@ function StepViewInner({ step }: { step: Step }) {
             {step.costUsd !== undefined && ` · ${formatCost(step.costUsd)}`}
             {step.flags.length > 0 && ` · ${step.flags.join(", ")}`}
           </div>
-          {step.error && <div className="text-err">{step.error}</div>}
+          {step.error && <ErrorText error={step.error} />}
           {step.text && <Markdown source={step.text} />}
         </div>
       );

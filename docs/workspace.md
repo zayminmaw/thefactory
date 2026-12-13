@@ -5,7 +5,7 @@
 The factory never works in the user's checkout. It keeps its own clone in a Docker volume and treats the user's repo as `origin`:
 
 - **Repo with a remote (GitHub or any git host)**: git clone it, then git push each card branch to origin. The user opens and merges the PR on their host.
-- **Local-only repo**: bind-mount it at `/mnt/source/<name>`, clone from that path, and push card branches (`factory/<card-id>`) back into it. Git refuses a push only to the branch checked out in a non-bare repo, and the factory never pushes to that branch. The user reviews and merges the card branch locally.
+- **Local-only repo**: bind-mount it at `/mnt/source/<name>` (compose mounts `FACTORY_SOURCE`, default `./sources`, at `/mnt/source`), clone from that path, and push card branches (`factory/<card-id>`) back into it. Git refuses a push only to the branch checked out in a non-bare repo, and the factory never pushes to that branch. The user reviews and merges the card branch locally.
 
 Why: git worktrees store absolute paths. Worktrees made inside the container but registered in the host checkout would point at paths that do not exist on the host. A private clone avoids that and keeps agents away from the user's uncommitted work.
 
@@ -83,3 +83,11 @@ type RunSpec struct {
 **Codex adapter**: `codex exec --json` in the worktree, with sandbox and approval settings per tool policy. Exact flags are pinned against the Codex version in the image and covered by adapter tests.
 
 **Version pinning**: both CLIs are installed at fixed versions in the image, with auto-update off (`DISABLE_AUTOUPDATER=1` for Claude Code). Upgrades ship as new factory releases after the adapter tests pass. Vibe Kanban follows the same practice.
+
+## Adding a project
+
+Opening a project works like opening a folder in an editor. `GET /api/sources` lists the git repos in the source root (`-sources`, default `/mnt/source`) and one level below it, skipping hidden folders. It reads `.git` files directly rather than running git, because the repos belong to the host user. For each repo it suggests a project name (the folder name, lower-cased), a default branch (`main`, then `master`, then the checked-out branch, since the user may have a feature branch checked out), a card key prefix, and whether it is empty or already a project. A repo counts as empty only when the factory can read it and finds no refs at all: no loose refs, no packed refs and no reftable. An unreadable HEAD, a reftable repo, or a branch with no commits while other branches have history is never empty. A worktree or submodule whose git directory lies outside the mount is not listed.
+
+`POST /api/projects` needs only `source_path` or `repo_url`. The server fills a blank name, branch and key prefix the same way, and a source repo that is empty by that rule starts greenfield. A source whose git HEAD can't be read, or a worktree whose git directory is not mounted, is refused with the reason. The New project dialog shows the repo list first; cloning from a URL is the secondary path.
+
+`factory add [dir]` does the same from a terminal on the host. The server sees the repo under its own path, so the command matches it by folder name and HEAD commit through `/api/sources`, then creates the project and opens its board. `--url` clones from the repo's `origin` remote instead. It talks to `FACTORY_URL` (default `http://127.0.0.1:7777`) and sends `FACTORY_PASSWORD` when the board has one.

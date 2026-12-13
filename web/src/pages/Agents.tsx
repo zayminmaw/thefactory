@@ -7,7 +7,8 @@ import { BACKEND_STATE_LABEL, BACKEND_TONE, BackendDot } from "../components/Bad
 import { IconRefresh, IconTerminal, IconX } from "../components/icons";
 import { SignInTerminal, type TerminalCmd } from "../components/Terminal";
 import { useToast } from "../components/Toast";
-import { Badge, Button, Callout, ErrorNote, Facts, Field, IconButton, Loading, Page, PageHeader, Panel } from "../components/ui";
+import { Badge, Button, Callout, cx, ErrorNote, Facts, Field, IconButton, Loading, Page, PageHeader, Panel, Switch } from "../components/ui";
+import { describeError } from "../lib/errors";
 import { dateTime, timeAgo } from "../lib/format";
 
 const SIGN_IN: { cmd: TerminalCmd; backend: string; label: string; detail: string }[] = [
@@ -33,9 +34,14 @@ export function Agents() {
         ) : backends.error ? (
           <ErrorNote error={backends.error} />
         ) : (
-          backends.data.map((b) => <BackendCard key={b.name} b={b} term={term} onTerm={setTerm} />)
+          backends.data.map((b) => (
+            <BackendCard key={b.name} b={b} term={term} onTerm={setTerm} />
+          ))
         )}
       </section>
+      {backends.data && backends.data.length > 0 && backends.data.every((b) => !b.enabled) && (
+        <Callout tone="warn">Every agent is turned off. Cards wait in their column until you turn one back on.</Callout>
+      )}
       {term && (
         <Panel
           title={
@@ -62,16 +68,32 @@ export function Agents() {
 function BackendCard({ b, term, onTerm }: { b: Backend; term: TerminalCmd | null; onTerm: (c: TerminalCmd) => void }) {
   const qc = useQueryClient();
   const toast = useToast();
+  const toggle = useMutation({
+    // The PATCH replaces the whole list, so toggles on different cards run one
+    // at a time, each building on the settings the previous one saved.
+    scope: { id: "disabled-backends" },
+    mutationFn: async (enabled: boolean) => {
+      const s = await qc.ensureQueryData({ queryKey: qk.settings, queryFn: () => unwrap(api.GET("/api/settings")) });
+      const off = s.disabled_backends.filter((n) => n !== b.name);
+      const next = enabled ? off : [...off, b.name];
+      return unwrap(api.PATCH("/api/settings", { body: { disabled_backends: next } }));
+    },
+    onSuccess: (s, enabled) => {
+      qc.setQueryData(qk.settings, s);
+      qc.invalidateQueries({ queryKey: qk.backends });
+      toast(enabled ? `${b.name} turned on` : `${b.name} turned off; its roles use the other agent`, "ok");
+    },
+  });
   const check = useMutation({
     mutationFn: () => unwrap(api.POST("/api/backends/{name}/check", { params: { path: { name: b.name } } })),
     onSuccess: (r) => {
-      toast(r.ok ? `${b.name}: check passed` : `${b.name}: ${r.error}`, r.ok ? "ok" : "error");
+      toast(r.ok ? `${b.name}: check passed` : describeError(r.error, b.name), r.ok ? "ok" : "error");
       qc.invalidateQueries({ queryKey: qk.backends });
     },
   });
   const usage = b.limit ? Math.min(1, b.running / b.limit) : 0;
   return (
-    <div className="flex flex-col gap-4 rounded-xl border border-line bg-surface p-5 shadow-card">
+    <div className={cx("flex flex-col gap-4 rounded-xl border border-line bg-surface p-5 shadow-card transition-opacity", !b.enabled && "opacity-70")}>
       <div className="flex items-start gap-3">
         <div className="flex-1">
           <div className="flex items-center gap-2">
@@ -83,9 +105,17 @@ function BackendCard({ b, term, onTerm }: { b: Backend; term: TerminalCmd | null
           </div>
           <div className="mt-0.5 font-mono text-xs text-ink-faint">{b.version || "version unknown"}</div>
         </div>
-        <Button size="xs" variant="ghost" onClick={() => check.mutate()} disabled={check.isPending} title="Run a tiny prompt to confirm sign-in">
-          <IconRefresh size={13} /> {check.isPending ? "Checking…" : "Check"}
-        </Button>
+        <div className="flex items-center gap-3">
+          <Button size="xs" variant="ghost" onClick={() => check.mutate()} disabled={check.isPending} title="Run a tiny prompt to confirm sign-in">
+            <IconRefresh size={13} /> {check.isPending ? "Checking…" : "Check"}
+          </Button>
+          <Switch
+            checked={b.enabled}
+            onChange={(v) => !toggle.isPending && toggle.mutate(v)}
+            label={b.enabled ? "On" : "Off"}
+            title={b.enabled ? `Turn ${b.name} off: no new runs start on it, and its roles move to the other agent` : `Turn ${b.name} back on`}
+          />
+        </div>
       </div>
       <div>
         <div className="mb-1.5 flex items-center justify-between text-xs">
@@ -129,7 +159,8 @@ function SettingsSection() {
   const settings = useSettings();
   if (settings.isPending) return <Loading what="settings" />;
   if (settings.error) return <ErrorNote error={settings.error} />;
-  return <SettingsForm key={JSON.stringify(settings.data)} s={settings.data} />;
+  // The agent switches also save settings; keep them from resetting unsaved edits here.
+  return <SettingsForm key={JSON.stringify({ ...settings.data, disabled_backends: undefined })} s={settings.data} />;
 }
 
 function SettingsForm({ s }: { s: Settings }) {
