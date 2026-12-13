@@ -72,8 +72,10 @@ func newHarness(t *testing.T, handler func(backend.RunSpec) *backend.Result) *ha
 	}
 	e := New(st, bus.New(), s, backs, ws, rn, pusher, preview.New(rn, 4100, 4199))
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go e.Run(ctx)
+	runDone := make(chan struct{})
+	go func() { e.Run(ctx); close(runDone) }()
+	// Stop the engine and wait for its stages before TempDir cleanup.
+	t.Cleanup(func() { cancel(); <-runDone })
 	return &harness{t: t, e: e, src: src, ctx: context.Background()}
 }
 

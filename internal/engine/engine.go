@@ -45,6 +45,10 @@ type Engine struct {
 	projMu     keyedMutex                   // serializes git operations on a project's clone
 	gen        map[int64]int64              // bumped when a human interrupts a card
 	cancels    map[int64]context.CancelFunc // running stage per card
+	bg         sync.WaitGroup               // stages, janitor, setup and idea runs; Run waits for them
+	closing    bool                         // set when Run stops; no new background work starts
+	life       context.Context              // cancelled when Run stops; parent of background work
+	stopLife   context.CancelFunc           // cancels life
 	running    map[jobKey]stageSlot         // slots held by card stages and other agent jobs
 	bstate     map[string]*backendState
 	wake       chan struct{}
@@ -93,6 +97,7 @@ func New(st *store.Store, b *bus.Bus, s config.Settings, backends map[string]bac
 	e := &Engine{Store: st, Bus: b, Settings: s, Backends: backends, WS: ws, Runner: rn, Pusher: p, Previews: pv,
 		Log: slog.Default(), gen: map[int64]int64{}, cancels: map[int64]context.CancelFunc{},
 		running: map[jobKey]stageSlot{}, bstate: map[string]*backendState{}, wake: make(chan struct{}, 1), ideaBusy: map[int64]bool{}}
+	e.life, e.stopLife = context.WithCancel(context.Background())
 	for name := range backends {
 		e.bstate[name] = &backendState{}
 	}
@@ -127,6 +132,22 @@ func (e *Engine) interrupt(id int64) {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// goBG runs fn in a goroutine that Run waits for when it stops. Once Run has
+// begun stopping it returns an error instead of running fn.
+func (e *Engine) goBG(fn func()) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closing {
+		return errors.New("the factory is shutting down")
+	}
+	e.bg.Add(1)
+	go func() {
+		defer e.bg.Done()
+		fn()
+	}()
+	return nil
 }
 
 // ---- publishing

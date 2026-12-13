@@ -183,7 +183,8 @@ func serve(args []string) error {
 
 	ctx, cancel := signalContext()
 	defer cancel()
-	go e.Run(ctx)
+	engineDone := make(chan struct{})
+	go func() { e.Run(ctx); close(engineDone) }()
 	go func() {
 		<-ctx.Done()
 		sctx, c := context.WithTimeout(context.Background(), 10*time.Second)
@@ -193,6 +194,13 @@ func serve(args []string) error {
 	slog.Info("thefactory listening", "addr", addr, "version", version, "agent_user", *agentUser, "fake", *fake)
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	// Let cancelled stages stop their agent CLIs (SIGINT, SIGTERM, SIGKILL)
+	// before the process exits and orphans them.
+	select {
+	case <-engineDone:
+	case <-time.After(30 * time.Second):
+		slog.Warn("stages still stopping after 30s; exiting")
 	}
 	return nil
 }

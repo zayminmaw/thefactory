@@ -33,11 +33,13 @@ func (e *Engine) updateProject(ctx context.Context, id int64, fn func(p *store.P
 }
 
 // Run starts the scheduler, backend checks and the janitor. It blocks until
-// ctx ends.
+// ctx ends and every stage it started has stopped.
 func (e *Engine) Run(ctx context.Context) {
 	e.Store.ResetRunningCards(ctx)
 	e.RefreshBackends(ctx)
-	go e.janitor(ctx)
+	if err := e.goBG(func() { e.janitor(ctx) }); err != nil {
+		return
+	}
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	statusTick := time.NewTicker(10 * time.Minute)
@@ -47,11 +49,14 @@ func (e *Engine) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			e.mu.Lock()
+			e.closing = true
 			for _, c := range e.cancels {
 				c()
 			}
 			e.mu.Unlock()
+			e.stopLife()
 			e.Previews.StopAll()
+			e.bg.Wait()
 			return
 		case <-tick.C:
 		case <-e.wake:
@@ -311,7 +316,11 @@ func (e *Engine) dispatch(ctx context.Context) {
 		if fresh, err := e.Store.GetCard(ctx, c.ID); err == nil {
 			e.publishCard(fresh)
 		}
-		go e.runStage(sctx, c.ID, gen, stage)
+		if err := e.goBG(func() { e.runStage(sctx, c.ID, gen, stage) }); err != nil {
+			cancel()
+			e.releaseJob(cardJob(c.ID))
+			return
+		}
 	}
 }
 

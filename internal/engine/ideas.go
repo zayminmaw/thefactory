@@ -39,7 +39,12 @@ func (e *Engine) IdeaTurn(ctx context.Context, projectID, sessionID int64, messa
 	is.Messages = append(is.Messages, store.IdeaMessage{Role: "human", Text: message, At: store.Now()})
 	e.Store.UpdateIdeaSession(ctx, is)
 	e.Bus.Publish(bus.Event{Type: "idea.updated", ProjectID: projectID, Data: map[string]any{"session": is, "busy": true}})
-	go e.ideaRun(context.Background(), p, is.ID)
+	if err := e.goBG(func() { e.ideaRun(e.life, p, is.ID) }); err != nil {
+		e.mu.Lock()
+		delete(e.ideaBusy, is.ID)
+		e.mu.Unlock()
+		return nil, err
+	}
 	return is, nil
 }
 
