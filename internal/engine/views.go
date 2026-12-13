@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -37,8 +39,15 @@ func (e *Engine) CardDiff(ctx context.Context, id int64) (*DiffView, error) {
 	v := &DiffView{Base: workspace.BaseRef(wp), Files: []gitx.FileStat{}}
 	repo := e.WS.RepoPath(p.Name)
 	br := workspace.Branch(c.Key)
-	if _, err := e.Runner.Git(ctx, repo, "rev-parse", "--verify", "-q", "refs/heads/"+br); err != nil {
-		return v, nil
+	// for-each-ref exits 0 whether or not the branch exists, so an error is
+	// a real git failure, not "no branch yet".
+	ref := "refs/heads/" + br
+	out, err := e.Runner.Git(ctx, repo, "for-each-ref", "--format=%(refname)", "--", ref)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(strings.Split(out, "\n"), ref) {
+		return v, nil // the card has no branch yet
 	}
 	base := v.Base
 	has, err := e.WS.HasCommits(ctx, wp)
@@ -48,9 +57,14 @@ func (e *Engine) CardDiff(ctx context.Context, id int64) (*DiffView, error) {
 	if !has {
 		base = ""
 	}
-	v.Diff, _ = gitx.Diff(ctx, e.Runner, repo, base, br)
-	if files, err := gitx.DiffStats(ctx, e.Runner, repo, base, br); err == nil {
-		v.Files = files
+	if v.Diff, err = gitx.Diff(ctx, e.Runner, repo, base, br); err != nil {
+		return nil, err
+	}
+	if v.Files, err = gitx.DiffStats(ctx, e.Runner, repo, base, br); err != nil {
+		return nil, err
+	}
+	if v.Files == nil {
+		v.Files = []gitx.FileStat{}
 	}
 	return v, nil
 }
@@ -82,7 +96,10 @@ func (e *Engine) Setup(ctx context.Context, projectID int64) (*SetupView, error)
 	if v.HooksFound == nil {
 		v.HooksFound = []string{}
 	}
-	cards, _ := e.Store.ListCards(ctx, projectID)
+	cards, err := e.Store.ListCards(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
 	for _, c := range cards {
 		if c.Kind != store.KindSetup {
 			continue
@@ -91,10 +108,14 @@ func (e *Engine) Setup(ctx context.Context, projectID int64) (*SetupView, error)
 		v.SetupCardID = &id
 		if a, err := e.Store.LatestArtifact(ctx, c.ID, "onboarding"); err == nil {
 			v.Onboarding = a.Blob
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
 		}
 		if g, err := e.Store.OpenGateForCard(ctx, c.ID); err == nil && g.Kind == "setup_approval" {
 			gid := g.ID
 			v.GateID = &gid
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
 		}
 	}
 	return v, nil
@@ -244,7 +265,10 @@ func (e *Engine) Metrics(ctx context.Context, projectID int64) (*Metrics, error)
 		lead                                      float64
 	}
 	aggs := map[string]*agg{}
-	fixerRuns, _ := e.Store.FixerRunCounts(ctx, projectID)
+	fixerRuns, err := e.Store.FixerRunCounts(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("metrics: fixer runs: %w", err)
+	}
 	var bugs []*store.Card
 	for _, c := range cards {
 		if c.Type == "bug" {
@@ -275,72 +299,79 @@ func (e *Engine) Metrics(ctx context.Context, projectID int64) (*Metrics, error)
 		}
 	}
 	// Gates: fixer limit, spec rejections, human wait.
-	rows, err := e.Store.Query(ctx, `SELECT kind, opened_at, decided_at FROM gates WHERE project_id=? AND opened_at>=?`, projectID, since)
-	if err == nil {
-		waits := map[string][]float64{}
-		for rows.Next() {
-			var kind string
-			var opened int64
-			var decided *int64
-			rows.Scan(&kind, &opened, &decided)
-			w := get(opened)
-			if aggs[w.Week] == nil {
-				aggs[w.Week] = &agg{}
-			}
-			switch kind {
-			case "fixer_exhausted":
-				aggs[w.Week].fixerLimit++
-			case "spec_questions":
-				w.SpecRejectionRate++ // count for now, ratio below
-			}
-			if decided != nil {
-				waits[w.Week] = append(waits[w.Week], float64(*decided-opened)/3.6e6)
-			}
+	waits := map[string][]float64{}
+	err = e.queryEach(ctx, `SELECT kind, opened_at, decided_at FROM gates WHERE project_id=? AND opened_at>=?`, []any{projectID, since}, func(scan func(...any) error) error {
+		var kind string
+		var opened int64
+		var decided *int64
+		if err := scan(&kind, &opened, &decided); err != nil {
+			return err
 		}
-		rows.Close()
-		for k, ws := range waits {
-			sum := 0.0
-			for _, x := range ws {
-				sum += x
-			}
-			weeks[k].HumanWaitHours = math.Round(sum/float64(len(ws))*10) / 10
+		w := get(opened)
+		if aggs[w.Week] == nil {
+			aggs[w.Week] = &agg{}
 		}
+		switch kind {
+		case "fixer_exhausted":
+			aggs[w.Week].fixerLimit++
+		case "spec_questions":
+			w.SpecRejectionRate++ // count for now, ratio below
+		}
+		if decided != nil {
+			waits[w.Week] = append(waits[w.Week], float64(*decided-opened)/3.6e6)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("metrics: gates: %w", err)
+	}
+	for k, ws := range waits {
+		sum := 0.0
+		for _, x := range ws {
+			sum += x
+		}
+		weeks[k].HumanWaitHours = math.Round(sum/float64(len(ws))*10) / 10
 	}
 	// Runs, cost, spec and review rates.
 	specRuns, reviewRuns, reviewFails := map[string]int{}, map[string]int{}, map[string]int{}
-	rrows, err := e.Store.Query(ctx, `SELECT r.role, r.started_at, r.cost_estimate_usd, r.card_id, r.id FROM runs r WHERE r.project_id=? AND r.started_at>=?`, projectID, since)
-	if err == nil {
-		for rrows.Next() {
-			var role string
-			var at int64
-			var cost float64
-			var cardID *int64
-			var runID int64
-			rrows.Scan(&role, &at, &cost, &cardID, &runID)
-			w := get(at)
-			w.Runs++
-			w.CostUSD = math.Round((w.CostUSD+cost)*100) / 100
-			switch role {
-			case RoleSpecChecker:
-				specRuns[w.Week]++
-			case RoleReviewer:
-				reviewRuns[w.Week]++
-			}
+	err = e.queryEach(ctx, `SELECT r.role, r.started_at, r.cost_estimate_usd FROM runs r WHERE r.project_id=? AND r.started_at>=?`, []any{projectID, since}, func(scan func(...any) error) error {
+		var role string
+		var at int64
+		var cost float64
+		if err := scan(&role, &at, &cost); err != nil {
+			return err
 		}
-		rrows.Close()
+		w := get(at)
+		w.Runs++
+		w.CostUSD = math.Round((w.CostUSD+cost)*100) / 100
+		switch role {
+		case RoleSpecChecker:
+			specRuns[w.Week]++
+		case RoleReviewer:
+			reviewRuns[w.Week]++
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("metrics: runs: %w", err)
 	}
-	arows, err := e.Store.Query(ctx, `SELECT a.created_at, a.blob FROM artifacts a JOIN cards c ON c.id=a.card_id WHERE c.project_id=? AND a.kind='review' AND a.created_at>=?`, projectID, since)
-	if err == nil {
-		for arows.Next() {
-			var at int64
-			var blob []byte
-			arows.Scan(&at, &blob)
-			var r reviewOut
-			if json.Unmarshal(blob, &r) == nil && !r.Passed() {
-				reviewFails[weekStart(at)]++
-			}
+	err = e.queryEach(ctx, `SELECT a.created_at, a.blob FROM artifacts a JOIN cards c ON c.id=a.card_id WHERE c.project_id=? AND a.kind='review' AND a.created_at>=?`, []any{projectID, since}, func(scan func(...any) error) error {
+		var at int64
+		var blob []byte
+		if err := scan(&at, &blob); err != nil {
+			return err
 		}
-		arows.Close()
+		var r reviewOut
+		if err := json.Unmarshal(blob, &r); err != nil {
+			return fmt.Errorf("review record from %s: %w", weekStart(at), err)
+		}
+		if !r.Passed() {
+			reviewFails[weekStart(at)]++
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("metrics: reviews: %w", err)
 	}
 	out := &Metrics{Weeks: []WeeklyMetric{}, Usage: []UsageRow{}}
 	for k, w := range weeks {
@@ -360,17 +391,35 @@ func (e *Engine) Metrics(ctx context.Context, projectID int64) (*Metrics, error)
 		out.Weeks = append(out.Weeks, *w)
 	}
 	sort.Slice(out.Weeks, func(i, j int) bool { return out.Weeks[i].Week > out.Weeks[j].Week })
-	urows, err := e.Store.Query(ctx, `SELECT role, backend, COUNT(*), COALESCE(SUM(cost_estimate_usd),0) FROM runs WHERE project_id=? AND started_at>=? GROUP BY role, backend ORDER BY role`, projectID, time.Now().AddDate(0, 0, -30).UnixMilli())
-	if err == nil {
-		for urows.Next() {
-			var u UsageRow
-			urows.Scan(&u.Role, &u.Backend, &u.Runs, &u.CostUSD)
-			u.CostUSD = math.Round(u.CostUSD*100) / 100
-			out.Usage = append(out.Usage, u)
+	err = e.queryEach(ctx, `SELECT role, backend, COUNT(*), COALESCE(SUM(cost_estimate_usd),0) FROM runs WHERE project_id=? AND started_at>=? GROUP BY role, backend ORDER BY role`, []any{projectID, time.Now().AddDate(0, 0, -30).UnixMilli()}, func(scan func(...any) error) error {
+		var u UsageRow
+		if err := scan(&u.Role, &u.Backend, &u.Runs, &u.CostUSD); err != nil {
+			return err
 		}
-		urows.Close()
+		u.CostUSD = math.Round(u.CostUSD*100) / 100
+		out.Usage = append(out.Usage, u)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("metrics: usage: %w", err)
 	}
 	return out, nil
+}
+
+// queryEach runs q and calls fn with each row's Scan. Query, scan and
+// iteration errors are returned, so a failed read never shows as zero.
+func (e *Engine) queryEach(ctx context.Context, q string, args []any, fn func(scan func(...any) error) error) error {
+	rows, err := e.Store.Query(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := fn(rows.Scan); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 var branchNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$`)

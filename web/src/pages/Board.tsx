@@ -273,6 +273,11 @@ export function Board() {
           <IconPlus size={14} /> New card
         </Button>
       </header>
+      {gates.error && (
+        <div className="px-6 pt-3">
+          <ErrorNote error={gates.error} />
+        </div>
+      )}
 
       {all.length === 0 ? (
         <div className="flex flex-1 items-center justify-center">

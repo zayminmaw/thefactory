@@ -149,6 +149,7 @@ function Overview({ card, allCards, onEdit, onShowRuns }: { card: Card; allCards
   const current = (runs.data ?? []).filter((r) => r.status === "running").sort((a, b) => b.id - a.id)[0];
   return (
     <div className="flex flex-col gap-6">
+      {runs.error && <ErrorNote error={runs.error} />}
       {current && (
         <button
           type="button"

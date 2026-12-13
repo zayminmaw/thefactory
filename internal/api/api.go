@@ -615,15 +615,18 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.settingsView())
 }
 
-func (s *Server) ideaView(ctx context.Context, is *store.IdeaSession) map[string]any {
-	cards, _ := s.E.Store.ListCards(ctx, is.ProjectID)
+func (s *Server) ideaView(ctx context.Context, is *store.IdeaSession) (map[string]any, error) {
+	cards, err := s.E.Store.ListCards(ctx, is.ProjectID)
+	if err != nil {
+		return nil, err
+	}
 	drafts := []*store.Card{}
 	for _, c := range cards {
 		if c.IsDraft {
 			drafts = append(drafts, c)
 		}
 	}
-	return map[string]any{"id": is.ID, "project_id": is.ProjectID, "messages": is.Messages, "busy": s.E.IdeaBusy(is.ID), "drafts": drafts}
+	return map[string]any{"id": is.ID, "project_id": is.ProjectID, "messages": is.Messages, "busy": s.E.IdeaBusy(is.ID), "drafts": drafts}, nil
 }
 
 func (s *Server) ideaTurn(w http.ResponseWriter, r *http.Request) {
@@ -641,7 +644,12 @@ func (s *Server) ideaTurn(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, s.ideaView(r.Context(), is))
+	v, err := s.ideaView(r.Context(), is)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, v)
 }
 
 func (s *Server) getIdea(w http.ResponseWriter, r *http.Request) {
@@ -651,7 +659,12 @@ func (s *Server) getIdea(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		writeJSON(w, 200, s.ideaView(r.Context(), is))
+		v, err := s.ideaView(r.Context(), is)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, v)
 	})
 }
 

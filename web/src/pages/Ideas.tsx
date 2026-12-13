@@ -172,6 +172,7 @@ export function Ideas() {
           {pending > 0 && <Badge tone="accent">{pending} to review</Badge>}
         </header>
         <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4 scrollbar-thin">
+          {cards.error && <ErrorNote error={cards.error} />}
           {drafts.length === 0 && (
             <EmptyNote>Drafts appear here as the Ticket Writer writes them.</EmptyNote>
           )}

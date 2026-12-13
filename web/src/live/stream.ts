@@ -188,7 +188,11 @@ export function useLiveStream(): StreamStatus {
       let ev: StreamEvent;
       try {
         ev = JSON.parse(msg.data);
-      } catch {
+      } catch (err) {
+        // The server sends only JSON, so this is a bug; refetch rather than
+        // let the board go stale on a lost event.
+        console.warn("unreadable stream event", err, msg.data);
+        qc.invalidateQueries();
         return;
       }
       if (ev && typeof ev.type === "string") applyStreamEvent(qc, ev);

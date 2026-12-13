@@ -43,6 +43,7 @@ export function Inbox() {
 
   if (gates.isPending) return <Loading what="gates" />;
   if (gates.error) return <ErrorNote error={gates.error} />;
+  if (cards.error) return <ErrorNote error={cards.error} />;
   if (!list.length)
     return (
       <EmptyState icon={<IconCheck size={18} />} title="Nothing needs you">
