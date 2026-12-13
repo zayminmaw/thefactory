@@ -184,7 +184,13 @@ func serve(args []string) error {
 	ctx, cancel := signalContext()
 	defer cancel()
 	engineDone := make(chan struct{})
-	go func() { e.Run(ctx); close(engineDone) }()
+	var runErr error
+	go func() {
+		if runErr = e.Run(ctx); runErr != nil {
+			cancel() // shut the HTTP server down too
+		}
+		close(engineDone)
+	}()
 	go func() {
 		<-ctx.Done()
 		sctx, c := context.WithTimeout(context.Background(), 10*time.Second)
@@ -199,6 +205,7 @@ func serve(args []string) error {
 	// before the process exits and orphans them.
 	select {
 	case <-engineDone:
+		return runErr
 	case <-time.After(30 * time.Second):
 		slog.Warn("stages still stopping after 30s; exiting")
 	}

@@ -462,6 +462,7 @@ func (e *Engine) janitor(ctx context.Context) {
 func (e *Engine) checkMerged(ctx context.Context) {
 	cards, err := e.Store.DoneUnmerged(ctx)
 	if err != nil {
+		e.Log.Error("merged check", "err", err)
 		return
 	}
 	projects := map[int64]*store.Project{} // nil entry: sync failed this pass
@@ -473,16 +474,24 @@ func (e *Engine) checkMerged(ctx context.Context) {
 					p = nil
 				}
 			}
+			if err != nil {
+				e.Log.Error("merged check: project skipped this pass", "project", c.ProjectID, "err", err)
+			}
 			projects[c.ProjectID] = p
 		}
 		if p == nil || !e.WS.Merged(ctx, e.wsProject(p), c.Key) {
 			continue
 		}
 		unlock := e.lockCard(c.ID)
-		if cc, err := e.Store.GetCard(ctx, c.ID); err == nil {
+		if cc, err := e.Store.GetCard(ctx, c.ID); err != nil {
+			e.Log.Error("merged check", "card", c.ID, "err", err)
+		} else {
 			cc.Merged = true
-			e.Store.UpdateCard(ctx, cc)
-			e.publishCard(cc)
+			if err := e.Store.UpdateCard(ctx, cc); err != nil {
+				e.Log.Error("merged check", "card", c.ID, "err", err)
+			} else {
+				e.publishCard(cc)
+			}
 		}
 		unlock()
 	}
@@ -491,6 +500,7 @@ func (e *Engine) checkMerged(ctx context.Context) {
 func (e *Engine) cleanWorktrees(ctx context.Context) {
 	cards, err := e.Store.DoneWithWorktree(ctx)
 	if err != nil {
+		e.Log.Error("worktree cleanup", "err", err)
 		return
 	}
 	maxAge := time.Duration(e.Settings.Retention.WorktreeHours) * time.Hour
@@ -502,22 +512,30 @@ func (e *Engine) cleanWorktrees(ctx context.Context) {
 		p := projects[c.ProjectID]
 		if p == nil {
 			if p, err = e.Store.GetProject(ctx, c.ProjectID); err != nil {
+				e.Log.Error("worktree cleanup", "card", c.Key, "err", err)
 				continue
 			}
 			projects[c.ProjectID] = p
 		}
 		cfg := e.projectConfig(p, c.WorktreePath)
-		e.WS.RunHook(ctx, c.WorktreePath, "before_remove", cfg.Hooks.BeforeRemove, time.Minute)
+		if out, err := e.WS.RunHook(ctx, c.WorktreePath, "before_remove", cfg.Hooks.BeforeRemove, time.Minute); err != nil {
+			e.Log.Warn("before_remove hook failed; removing the worktree anyway", "card", c.Key, "err", err, "out", ci.Tail(out, 500))
+		}
 		unlock := e.lockProject(p.ID)
 		err := e.WS.RemoveWorktree(ctx, e.wsProject(p), c.Key)
 		unlock()
 		if err != nil {
+			e.Log.Error("worktree cleanup: will retry next pass", "card", c.Key, "err", err)
 			continue
 		}
 		unlockC := e.lockCard(c.ID)
-		if cc, err := e.Store.GetCard(ctx, c.ID); err == nil {
+		if cc, err := e.Store.GetCard(ctx, c.ID); err != nil {
+			e.Log.Error("worktree cleanup", "card", c.Key, "err", err)
+		} else {
 			cc.WorktreePath = ""
-			e.Store.UpdateCard(ctx, cc)
+			if err := e.Store.UpdateCard(ctx, cc); err != nil {
+				e.Log.Error("worktree cleanup", "card", c.Key, "err", err)
+			}
 		}
 		unlockC()
 	}

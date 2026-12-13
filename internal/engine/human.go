@@ -129,7 +129,10 @@ func (e *Engine) PatchCard(ctx context.Context, id int64, p CardPatch) (*store.C
 			return nil, err
 		}
 	}
-	c, _ = e.Store.GetCard(ctx, id)
+	c, err = e.Store.GetCard(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	e.publishCard(c)
 	return c, nil
 }
@@ -237,7 +240,9 @@ func (e *Engine) RetryCard(ctx context.Context, id int64) error {
 		return err
 	}
 	c.StageAttempt = 0
-	e.Store.UpdateCard(ctx, c)
+	if err := e.Store.UpdateCard(ctx, c); err != nil {
+		return err
+	}
 	e.Wake()
 	return nil
 }
@@ -298,10 +303,15 @@ func (e *Engine) SetColumnMode(ctx context.Context, projectID int64, col, mode s
 	}
 	if mode == "auto" {
 		// Release cards held for this column.
-		cards, _ := e.Store.ListCards(ctx, projectID)
+		cards, err := e.Store.ListCards(ctx, projectID)
+		if err != nil {
+			return nil, err
+		}
 		for _, c := range cards {
 			if c.HeldFor == col {
-				e.MoveCard(ctx, c.ID, col, nil)
+				if _, err := e.MoveCard(ctx, c.ID, col, nil); err != nil {
+					return nil, fmt.Errorf("release %s: %w", c.Key, err)
+				}
 			}
 		}
 	}
@@ -430,7 +440,11 @@ func (e *Engine) Decide(ctx context.Context, gateID int64, approve bool, d GateD
 	default:
 		err = fmt.Errorf("unknown gate kind %s", g.Kind)
 	}
-	g, _ = e.Store.GetGate(ctx, gateID)
+	if fresh, gerr := e.Store.GetGate(ctx, gateID); gerr == nil {
+		g = fresh
+	} else if err == nil {
+		err = gerr
+	}
 	e.publishGate(g)
 	return g, err
 }
@@ -449,7 +463,10 @@ func (e *Engine) takeOver(ctx context.Context, c *store.Card, p *store.Project) 
 // closeGatesForCard rejects the card's open gates and publishes each change,
 // so open boards drop them from Needs you without a reload.
 func (e *Engine) closeGatesForCard(ctx context.Context, cardID int64, note string) {
-	closed, _ := e.Store.CloseOpenGatesForCard(ctx, cardID, note)
+	closed, err := e.Store.CloseOpenGatesForCard(ctx, cardID, note)
+	if err != nil {
+		e.Log.Error("close gates", "card", cardID, "err", err)
+	}
 	for _, g := range closed {
 		e.publishGate(g)
 	}

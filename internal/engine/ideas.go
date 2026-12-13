@@ -37,7 +37,12 @@ func (e *Engine) IdeaTurn(ctx context.Context, projectID, sessionID int64, messa
 	e.ideaBusy[is.ID] = true
 	e.mu.Unlock()
 	is.Messages = append(is.Messages, store.IdeaMessage{Role: "human", Text: message, At: store.Now()})
-	e.Store.UpdateIdeaSession(ctx, is)
+	if err := e.Store.UpdateIdeaSession(ctx, is); err != nil {
+		e.mu.Lock()
+		delete(e.ideaBusy, is.ID)
+		e.mu.Unlock()
+		return nil, err
+	}
 	e.Bus.Publish(bus.Event{Type: "idea.updated", ProjectID: projectID, Data: map[string]any{"session": is, "busy": true}})
 	if err := e.goBG(func() { e.ideaRun(e.life, p, is.ID) }); err != nil {
 		e.mu.Lock()
@@ -56,6 +61,10 @@ func (e *Engine) IdeaBusy(id int64) bool {
 
 func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 	defer func() {
+		// A bare goroutine: a panic here would take the server down.
+		if r := recover(); r != nil {
+			e.Log.Error("ticket writer panicked", "session", id, "panic", r)
+		}
 		e.mu.Lock()
 		delete(e.ideaBusy, id)
 		e.mu.Unlock()
@@ -64,10 +73,15 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 		}
 	}()
 	fail := func(err error) {
-		is, _ := e.Store.GetIdeaSession(ctx, id)
-		if is != nil {
-			is.Messages = append(is.Messages, store.IdeaMessage{Role: "system", Text: "The Ticket Writer failed: " + err.Error(), At: store.Now()})
-			e.Store.UpdateIdeaSession(ctx, is)
+		e.Log.Error("ticket writer", "session", id, "err", err)
+		is, gerr := e.Store.GetIdeaSession(ctx, id)
+		if gerr != nil {
+			e.Log.Error("ticket writer: record failure", "session", id, "err", gerr)
+			return
+		}
+		is.Messages = append(is.Messages, store.IdeaMessage{Role: "system", Text: "The Ticket Writer failed: " + err.Error(), At: store.Now()})
+		if uerr := e.Store.UpdateIdeaSession(ctx, is); uerr != nil {
+			e.Log.Error("ticket writer: record failure", "session", id, "err", uerr)
 		}
 	}
 	if _, err := e.sync(ctx, p); err != nil {
@@ -84,13 +98,18 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 	defer release()
 	is, err := e.Store.GetIdeaSession(ctx, id)
 	if err != nil {
+		fail(err)
 		return
 	}
 	var conv strings.Builder
 	for _, m := range is.Messages {
 		fmt.Fprintf(&conv, "**%s:** %s\n\n", m.Role, m.Text)
 	}
-	cards, _ := e.Store.ListCards(ctx, p.ID)
+	cards, err := e.Store.ListCards(ctx, p.ID)
+	if err != nil {
+		fail(err)
+		return
+	}
 	var existing strings.Builder
 	for _, c := range cards {
 		fmt.Fprintf(&existing, "- %s [%s%s] %s\n", c.Key, c.Column, map[bool]string{true: ", draft"}[c.IsDraft], c.Title)
@@ -112,14 +131,17 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 		fail(err)
 		return
 	}
-	is, _ = e.Store.GetIdeaSession(ctx, id)
+	if is, err = e.Store.GetIdeaSession(ctx, id); err != nil {
+		fail(err)
+		return
+	}
 	reply := out.Reply
 	byTitle := map[string]int64{}
 	for _, c := range cards {
 		byTitle[strings.ToLower(c.Title)] = c.ID
 	}
 	initializer := e.openCardOfKind(ctx, p.ID, store.KindInitializer)
-	var created []string
+	var created, failed []string
 	for _, tc := range out.Cards {
 		c := &store.Card{ProjectID: p.ID, Title: tc.Title, Description: tc.Description, Type: tc.Type, Priority: tc.Priority, IsDraft: true}
 		for _, a := range tc.AC {
@@ -133,13 +155,18 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 		if initializer != nil {
 			c.BlockedBy = append(c.BlockedBy, initializer.ID)
 		}
-		if err := e.CreateCard(ctx, c); err == nil {
-			byTitle[strings.ToLower(c.Title)] = c.ID
-			created = append(created, c.Key)
+		if err := e.CreateCard(ctx, c); err != nil {
+			failed = append(failed, fmt.Sprintf("%q (%v)", tc.Title, err))
+			continue
 		}
+		byTitle[strings.ToLower(c.Title)] = c.ID
+		created = append(created, c.Key)
 	}
 	if len(created) > 0 {
 		reply += fmt.Sprintf("\n\n(Draft cards: %s. Edit them, then send them to To do.)", strings.Join(created, ", "))
+	}
+	if len(failed) > 0 {
+		reply += "\n\n(These cards could not be created: " + strings.Join(failed, "; ") + ".)"
 	}
 	if strings.TrimSpace(out.ProjectMD) != "" && initializer != nil {
 		if _, err := e.saveArtifact(ctx, initializer.ID, res.RunID, "project_md", "project.md (from idea chat)", []byte(out.ProjectMD), ""); err != nil {
@@ -147,5 +174,7 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 		}
 	}
 	is.Messages = append(is.Messages, store.IdeaMessage{Role: "ticket_writer", Text: reply, At: store.Now()})
-	e.Store.UpdateIdeaSession(ctx, is)
+	if err := e.Store.UpdateIdeaSession(ctx, is); err != nil {
+		e.Log.Error("ticket writer: save reply", "session", id, "err", err)
+	}
 }

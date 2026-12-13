@@ -33,12 +33,16 @@ func (e *Engine) updateProject(ctx context.Context, id int64, fn func(p *store.P
 }
 
 // Run starts the scheduler, backend checks and the janitor. It blocks until
-// ctx ends and every stage it started has stopped.
-func (e *Engine) Run(ctx context.Context) {
-	e.Store.ResetRunningCards(ctx)
+// ctx ends and every stage it started has stopped. It fails at once if it
+// cannot clear the "running" marks a crash left behind, because the
+// scheduler skips marked cards forever.
+func (e *Engine) Run(ctx context.Context) error {
+	if err := e.Store.ResetRunningCards(ctx); err != nil {
+		return fmt.Errorf("reset cards left running: %w", err)
+	}
 	e.RefreshBackends(ctx)
 	if err := e.goBG(func() { e.janitor(ctx) }); err != nil {
-		return
+		return err
 	}
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
@@ -57,7 +61,7 @@ func (e *Engine) Run(ctx context.Context) {
 			e.stopLife()
 			e.Previews.StopAll()
 			e.bg.Wait()
-			return
+			return nil
 		case <-tick.C:
 		case <-e.wake:
 		case <-statusTick.C:
@@ -338,9 +342,10 @@ func (e *Engine) runStage(ctx context.Context, cardID, gen int64, stage string) 
 		e.mu.Unlock()
 		e.releaseJob(cardJob(cardID))
 		bg := context.Background()
+		if err := e.Store.SetRunState(bg, cardID, "idle"); err != nil {
+			e.Log.Error("card stays marked running (skipped by the scheduler) until restart", "card", cardID, "err", err)
+		}
 		if c, err := e.Store.GetCard(bg, cardID); err == nil {
-			c.RunState = "idle"
-			e.Store.SetRunState(bg, cardID, "idle")
 			e.publishCard(c)
 		}
 		e.Bus.Publish(bus.Event{Type: "backend.status", Data: e.BackendStatuses()})

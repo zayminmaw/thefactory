@@ -275,7 +275,9 @@ loop:
 		res.Result.OK = false
 		res.Result.Error = run.Error
 	}
-	e.Store.FinishRun(context.Background(), run)
+	if err := e.Store.FinishRun(context.Background(), run); err != nil {
+		e.Log.Error("finish run: the run stays marked running", "run", run.ID, "err", err)
+	}
 	e.Bus.Publish(bus.Event{Type: "run.updated", ProjectID: req.Project.ID, Data: run})
 	e.bumpRunCount(req.Project.ID)
 
@@ -316,7 +318,9 @@ loop:
 func (e *Engine) failRun(ctx context.Context, run *store.Run, res agentRes, msg string) (agentRes, bool, error) {
 	run.Status = "failed"
 	run.Error = msg
-	e.Store.FinishRun(ctx, run)
+	if err := e.Store.FinishRun(context.Background(), run); err != nil {
+		e.Log.Error("finish run: the run stays marked running", "run", run.ID, "err", err)
+	}
 	e.Bus.Publish(bus.Event{Type: "run.updated", ProjectID: run.ProjectID, Data: run})
 	return res, false, errors.New(msg)
 }

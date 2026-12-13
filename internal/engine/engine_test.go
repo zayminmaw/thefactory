@@ -74,7 +74,12 @@ func newHarness(t *testing.T, handler func(backend.RunSpec) *backend.Result) *ha
 	e := New(st, bus.New(), s, backs, ws, rn, pusher, preview.New(rn, 4100, 4199))
 	ctx, cancel := context.WithCancel(context.Background())
 	runDone := make(chan struct{})
-	go func() { e.Run(ctx); close(runDone) }()
+	go func() {
+		if err := e.Run(ctx); err != nil {
+			t.Errorf("engine: %v", err)
+		}
+		close(runDone)
+	}()
 	// Stop the engine and wait for its stages before TempDir cleanup.
 	t.Cleanup(func() { cancel(); <-runDone })
 	return &harness{t: t, e: e, src: src, ctx: context.Background()}
@@ -497,5 +502,27 @@ func TestCommitFailureStopsCard(t *testing.T) {
 	}
 	if !strings.Contains(g.Summary+string(g.Payload), "commit refused") {
 		t.Fatalf("gate does not name the commit failure: %+v", g)
+	}
+}
+
+// Run must not start when it cannot clear the "running" marks a crash left:
+// the scheduler would skip those cards forever.
+func TestRunFailsWhenResetFails(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(root, "f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	s := config.DefaultSettings()
+	s.DataDir = filepath.Join(root, "data")
+	rn := &sandbox.Runner{}
+	pusher := &gitd.Service{Dir: filepath.Join(s.DataDir, "gitd")}
+	ws := &workspace.Manager{DataDir: s.DataDir, Run: rn, Git: pusher}
+	e := New(st, bus.New(), s, map[string]backend.Backend{}, ws, rn, pusher, preview.New(rn, 4100, 4199))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := e.Run(ctx); err == nil || ctx.Err() != nil {
+		t.Fatalf("Run with a closed store: err=%v ctx=%v, want an immediate error", err, ctx.Err())
 	}
 }

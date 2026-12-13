@@ -103,8 +103,11 @@ func (e *Engine) StartLibrarian(ctx context.Context, projectID int64, ev libEvid
 	})
 	unlock := e.lockCard(c.ID)
 	defer unlock()
-	c, _ = e.Store.GetCard(ctx, c.ID)
-	return c, e.move(ctx, c, board.Building, "system", "librarian triggered")
+	fresh, err := e.Store.GetCard(ctx, c.ID)
+	if err != nil {
+		return nil, err
+	}
+	return fresh, e.move(ctx, fresh, board.Building, "system", "librarian triggered")
 }
 
 // stageLibrarian runs the Librarian in the card's worktree and turns its
