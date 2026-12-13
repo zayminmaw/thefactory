@@ -1,9 +1,11 @@
 import { useState } from "react";
+import { useNavigate } from "react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, unwrap } from "../api/client";
+import { api, ApiError, unwrap } from "../api/client";
 import { qk, useDecideGate, useSetup } from "../api/queries";
 import type { Project, Setup } from "../api/types";
 import { IconAlert, IconRefresh } from "../components/icons";
+import { Modal } from "../components/Modal";
 import { Badge, Button, Callout, cx, ErrorNote, Facts, Loading, Page, PageHeader, Panel } from "../components/ui";
 import { useToast } from "../components/Toast";
 import { useProjectId } from "../hooks";
@@ -219,7 +221,90 @@ function SetupView({ pid, setup }: { pid: number; setup: Setup }) {
       <Panel title="Onboarding scan" description="What the scan learned about the repo.">
         {setup.onboarding ? <Onboarding data={setup.onboarding} /> : <p className="text-[13px] text-ink-faint">No scan results yet.</p>}
       </Panel>
+
+      <DangerZone project={p} />
     </Page>
+  );
+}
+
+function DangerZone({ project }: { project: Project }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Panel title="Danger zone" className="border-err/30">
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="flex-1 text-[13px] text-ink-muted">
+          Remove {project.name} from the factory: its board, cards, runs and the factory&apos;s own clone. Your repo and any branches already pushed stay as
+          they are.
+        </p>
+        <Button variant="danger-ghost" onClick={() => setOpen(true)}>
+          Remove project…
+        </Button>
+      </div>
+      {open && <RemoveProjectDialog project={project} onClose={() => setOpen(false)} />}
+    </Panel>
+  );
+}
+
+function RemoveProjectDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const navigate = useNavigate();
+  const [typed, setTyped] = useState("");
+  const remove = useMutation({
+    meta: { toastError: false }, // shown in the dialog
+    mutationFn: (force: boolean) =>
+      unwrap(api.DELETE("/api/projects/{id}", { params: { path: { id: project.id }, query: force ? { force: "1" } : {} } })),
+    onSuccess: () => {
+      qc.setQueryData<Project[]>(qk.projects, (l) => l?.filter((x) => x.id !== project.id));
+      toast(`${project.name} removed`, "ok");
+      navigate("/");
+    },
+  });
+  const busy = remove.error instanceof ApiError && remove.error.status === 409;
+  const matches = typed.trim() === project.name;
+  return (
+    <Modal title={`Remove ${project.name}?`} description="This can't be undone. Add the repo again to start over." onClose={onClose}>
+      <div className="flex flex-col gap-4 text-[13px]">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <div className="mb-1 font-medium">Deleted</div>
+            <ul className="list-disc space-y-0.5 pl-4 text-ink-muted">
+              <li>Cards, runs, gates and idea chats</li>
+              <li>The factory&apos;s clone and worktrees</li>
+              <li>Setup drafts and the git mirror</li>
+            </ul>
+          </div>
+          <div>
+            <div className="mb-1 font-medium">Kept</div>
+            <ul className="list-disc space-y-0.5 pl-4 text-ink-muted">
+              <li>Your repo and checkout</li>
+              <li>Branches already pushed</li>
+              <li>Anything committed to .factory/</li>
+            </ul>
+          </div>
+        </div>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium text-ink-muted">
+            Type <span className="font-mono text-ink">{project.name}</span> to confirm
+          </span>
+          <input className="font-mono" value={typed} autoFocus onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === "Enter" && matches && !remove.isPending && remove.mutate(false)} />
+        </label>
+        {remove.error && (
+          <Callout tone={busy ? "warn" : "err"}>
+            {remove.error.message}
+            {busy && " Removing it now cancels those runs."}
+          </Callout>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="danger" disabled={!matches || remove.isPending} onClick={() => remove.mutate(busy)}>
+            {remove.isPending ? "Removing…" : busy ? "Cancel runs and remove" : "Remove project"}
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 

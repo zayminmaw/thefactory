@@ -72,3 +72,30 @@ func TestSyncAndPushViaSocket(t *testing.T) {
 		t.Fatal("hook from the working clone ran")
 	}
 }
+
+// Remove deletes only the named project's mirror, tolerates a missing one,
+// and refuses names that could reach outside the mirror folder.
+func TestRemoveMirror(t *testing.T) {
+	s := &Service{Dir: t.TempDir()}
+	for _, n := range []string{"demo", "other"} {
+		os.MkdirAll(filepath.Join(s.MirrorPath(n), "refs"), 0o755)
+	}
+	ctx := context.Background()
+	if r := s.Handle(ctx, Request{Op: "remove", Project: "demo"}); !r.OK {
+		t.Fatalf("remove: %+v", r)
+	}
+	if _, err := os.Stat(s.MirrorPath("demo")); !os.IsNotExist(err) {
+		t.Fatal("mirror still there")
+	}
+	if _, err := os.Stat(s.MirrorPath("other")); err != nil {
+		t.Fatal("another project's mirror was removed")
+	}
+	if err := s.Remove(ctx, "demo"); err != nil {
+		t.Fatalf("missing mirror: %v", err)
+	}
+	for _, bad := range []string{"../x", "", ".hidden"} {
+		if err := s.Remove(ctx, bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}

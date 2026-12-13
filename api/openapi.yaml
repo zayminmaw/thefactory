@@ -49,6 +49,22 @@ paths:
       responses:
         "200": { description: project, content: { application/json: { schema: { $ref: "#/components/schemas/Project" } } } }
         "400": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteProject
+      description: |
+        Removes the project from the factory: stops its work and previews, deletes
+        the factory's clone, worktrees, drafts and git mirror, and every record of
+        the project (cards, runs, gates, ideas). Never touches the user's repo, the
+        remote, or branches already pushed. Running work is a 409 unless force=1,
+        which cancels it first. If removal stops partway, the project stays frozen
+        with an error status and removing it again finishes the job.
+      parameters:
+        - { name: force, in: query, required: false, schema: { type: string, enum: ["1"] } }
+      responses:
+        "204": { description: removed }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
   /api/projects/{id}/columns/{column}/mode:
     parameters:
       - { $ref: "#/components/parameters/Id" }
@@ -81,18 +97,30 @@ paths:
       operationId: runBaseline
       responses:
         "202": { description: started, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/projects/{id}/onboard:
     parameters: [{ $ref: "#/components/parameters/Id" }]
     post:
       operationId: rerunOnboarding
       responses:
         "202": { description: started, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/projects/{id}/librarian:
     parameters: [{ $ref: "#/components/parameters/Id" }]
     post:
       operationId: runLibrarian
       responses:
         "201": { description: librarian card, content: { application/json: { schema: { $ref: "#/components/schemas/Card" } } } }
+  /api/projects/{id}/merges/check:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: checkMerges
+      description: Fetch now and mark the project's pushed cards whose branches have landed as merged. Cards waiting on them start on the next scheduler tick.
+      responses:
+        "200": { description: what the check found, content: { application/json: { schema: { $ref: "#/components/schemas/MergeCheck" } } } }
+        "404": { $ref: "#/components/responses/Error" }
   /api/projects/{id}/cards:
     parameters: [{ $ref: "#/components/parameters/Id" }]
     get:
@@ -222,6 +250,16 @@ paths:
         "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
         "400": { $ref: "#/components/responses/Error" }
 
+  /api/cards/{id}/merged:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: markMerged
+      description: Mark a pushed Done card as merged by hand, for a merge the check cannot see or a pull request closed as no longer needed. Cards waiting on it start on the next scheduler tick.
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
   /api/artifacts/{id}:
     parameters: [{ $ref: "#/components/parameters/Id" }]
     get:
@@ -347,11 +385,13 @@ paths:
     get:
       operationId: terminal
       description: |
-        WebSocket. Runs one fixed sign-in command in a PTY as the agent user:
-        cmd=claude-login (claude, then /login), claude-setup-token, codex-login
-        (codex login --device-auth). Output is never logged or stored.
+        WebSocket. The board's fallback to the command in Backend.sign_in: runs
+        that backend's sign-in for its active account in a PTY as the agent
+        user: cmd=claude-login (claude auth login) or codex-login (codex login
+        --device-auth). One terminal at a time; opening another stops the
+        first. Output is never logged or stored.
       parameters:
-        - { name: cmd, in: query, required: true, schema: { type: string, enum: [claude-login, claude-setup-token, codex-login] } }
+        - { name: cmd, in: query, required: true, schema: { type: string, enum: [claude-login, codex-login] } }
       responses:
         "101": { description: switching protocols }
 
@@ -371,6 +411,12 @@ components:
       type: object
       required: [ok]
       properties: { ok: { type: boolean } }
+    MergeCheck:
+      type: object
+      required: [merged, waiting]
+      properties:
+        merged: { type: array, items: { type: string }, description: keys of cards this check found merged }
+        waiting: { type: array, items: { type: string }, description: keys of cards still pushed and not merged }
     Health:
       type: object
       required: [ok, version]
@@ -560,7 +606,7 @@ components:
         at: { type: integer, format: int64 }
     Run:
       type: object
-      required: [id, project_id, card_id, role, backend, model, attempt, status, exit_code, error, num_turns, started_at, ended_at, cost_estimate_usd, session_id]
+      required: [id, project_id, card_id, role, backend, model, attempt, status, exit_code, error, num_turns, started_at, ended_at, cost_estimate_usd, session_id, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, peak_context_tokens]
       properties:
         id: { type: integer, format: int64 }
         project_id: { type: integer, format: int64 }
@@ -569,7 +615,7 @@ components:
         backend: { type: string }
         model: { type: string }
         attempt: { type: integer }
-        status: { type: string, enum: [running, succeeded, failed, cancelled, stalled] }
+        status: { type: string, enum: [running, succeeded, failed, cancelled, stalled, rate_limited] }
         exit_code: { type: integer, nullable: true }
         error: { type: string }
         num_turns: { type: integer }
@@ -577,6 +623,11 @@ components:
         ended_at: { type: integer, format: int64, nullable: true }
         cost_estimate_usd: { type: number }
         session_id: { type: string }
+        input_tokens: { type: integer, format: int64, description: "Prompt tokens sent as new input, summed over turns" }
+        cache_write_tokens: { type: integer, format: int64, description: "Prompt tokens written to the prompt cache" }
+        cache_read_tokens: { type: integer, format: int64, description: "Prompt tokens read from the prompt cache" }
+        output_tokens: { type: integer, format: int64, description: "Output tokens, thinking included" }
+        peak_context_tokens: { type: integer, format: int64, description: "Largest single-turn prompt" }
     AgentEvent:
       type: object
       required: [kind]
@@ -588,6 +639,7 @@ components:
         skills: { type: array, items: { type: string } }
         reset_at: { type: integer, format: int64 }
         turn: { type: integer }
+        tokens: { type: integer, format: int64, description: "Prompt size of the turn this event starts" }
         result:
           type: object
           properties:
@@ -595,6 +647,14 @@ components:
             error: { type: string }
             text: { type: string }
             cost_usd: { type: number }
+            usage:
+              type: object
+              properties:
+                input_tokens: { type: integer, format: int64 }
+                cache_write_tokens: { type: integer, format: int64 }
+                cache_read_tokens: { type: integer, format: int64 }
+                output_tokens: { type: integer, format: int64 }
+                peak_context_tokens: { type: integer, format: int64 }
             num_turns: { type: integer }
             exit_code: { type: integer }
             cancelled: { type: boolean }
@@ -665,9 +725,17 @@ components:
         note: { type: string }
     Backend:
       type: object
-      required: [name, state, enabled, version, detail, running, limit]
+      required: [name, state, enabled, version, detail, running, limit, account]
       properties:
         name: { type: string }
+        account: { type: string, description: "Active account: a name from Settings.accounts, or default (the CLI's own folder)." }
+        sign_in:
+          type: object
+          description: "The vendor's sign-in for the active account, for the user to run in their own terminal. Absent for backends with nothing to sign in to."
+          required: [key, command]
+          properties:
+            key: { type: string, description: "The /api/terminal cmd value for the same sign-in." }
+            command: { type: string, description: "Shell command: docker compose exec as the agent user in the container, plain on the host." }
         state: { type: string, enum: [ready, busy, rate_limited, signed_out, not_installed, disabled] }
         enabled: { type: boolean, description: "False when the user turned this backend off; no run starts on it." }
         version: { type: string }
@@ -682,9 +750,10 @@ components:
       properties: { ok: { type: boolean }, error: { type: string } }
     Settings:
       type: object
-      required: [port, concurrency, models, efforts, tiers, effort_levels, retention, preview_ports, stall_minutes, docker_socket, exposed, disabled_backends]
+      required: [port, concurrency, models, efforts, tiers, effort_levels, retention, preview_ports, stall_minutes, docker_socket, exposed, disabled_backends, accounts]
       properties:
         port: { type: integer }
+        accounts: { type: object, description: "backend -> named sign-ins besides the CLI's own (default) one, and the active one. Each lives in its own config folder (~/.claude-<name>, ~/.codex-<name>); the factory only points the CLI at it.", additionalProperties: { $ref: "#/components/schemas/BackendAccounts" } }
         tiers: { type: array, description: "Model tiers roles name; models and efforts are keyed by these.", items: { type: string } }
         effort_levels: { type: object, description: "backend -> effort values its CLI accepts. Backends missing here accept any value.", additionalProperties: { type: array, items: { type: string } } }
         concurrency:
@@ -715,6 +784,13 @@ components:
         efforts: { type: object, description: "backend -> tier -> reasoning effort, one of the backend's effort_levels. Empty uses the CLI default.", additionalProperties: { type: object, additionalProperties: { type: string } } }
         stall_minutes: { type: integer, minimum: 1 }
         disabled_backends: { type: array, items: { type: string }, description: "Replaces the list of turned-off backends. Roles set to one fall back to an enabled backend; runs already going finish." }
+        accounts: { type: object, description: "Replaces the accounts of each backend present. Switching the active account re-checks sign-in; runs already going keep their account.", additionalProperties: { $ref: "#/components/schemas/BackendAccounts" } }
+    BackendAccounts:
+      type: object
+      required: [names, active]
+      properties:
+        names: { type: array, items: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,31}$" }, description: "Named accounts; default is reserved." }
+        active: { type: string, description: "A name from names, or default." }
     Setup:
       type: object
       required: [project, files, onboarding, hooks_found, baseline_green, baseline_log, setup_card_id, gate_id]
@@ -758,8 +834,15 @@ components:
         cost_usd: { type: number }
     UsageRow:
       type: object
-      required: [role, backend, runs, cost_usd]
-      properties: { role: { type: string }, backend: { type: string }, runs: { type: integer }, cost_usd: { type: number } }
+      required: [role, backend, runs, cost_usd, prompt_tokens, output_tokens, avg_peak_context]
+      properties:
+        role: { type: string }
+        backend: { type: string }
+        runs: { type: integer }
+        cost_usd: { type: number }
+        prompt_tokens: { type: integer, format: int64, description: "Every turn's prompt, summed: new input, cache writes and cache reads" }
+        output_tokens: { type: integer, format: int64 }
+        avg_peak_context: { type: integer, format: int64, description: "Mean of each run's largest prompt, over runs that reported tokens" }
     Metrics:
       type: object
       required: [weeks, usage]
@@ -794,12 +877,13 @@ components:
         data by type: hello {backends: Backend[], version}; card.updated Card;
         card.deleted {id}; run.event RunEventLive; run.updated Run;
         backend.status Backend[]; gate.updated Gate; project.updated Project;
+        project.deleted {id};
         idea.updated IdeaUpdate; thread.message ThreadMessage; artifact.created Artifact.
       type: object
       required: [type, data]
       properties:
         type:
           type: string
-          enum: [hello, card.updated, card.deleted, run.event, run.updated, backend.status, gate.updated, project.updated, idea.updated, thread.message, artifact.created]
+          enum: [hello, card.updated, card.deleted, run.event, run.updated, backend.status, gate.updated, project.updated, project.deleted, idea.updated, thread.message, artifact.created]
         project_id: { type: integer, format: int64 }
         data: {}

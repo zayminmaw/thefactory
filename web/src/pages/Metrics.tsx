@@ -4,7 +4,7 @@ import { IconChart } from "../components/icons";
 import { cx, EmptyState, ErrorNote, Loading, Page, PageHeader, Panel } from "../components/ui";
 import { useProjectId } from "../hooks";
 import { num, pct, humanize } from "../lib/format";
-import { formatCost } from "../lib/runEvents";
+import { formatCost, formatTokens } from "../lib/runEvents";
 
 type Week = Metrics["weeks"][number];
 
@@ -95,7 +95,7 @@ export function MetricsPage() {
             </div>
           </Panel>
 
-          <Panel title="Usage by role and backend" description="Runs and estimated cost, all weeks." bodyClassName="p-0">
+          <Panel title="Usage by role and backend" description="Runs, tokens and estimated cost, all weeks." bodyClassName="p-0">
             {usage.length === 0 ? (
               <p className="p-4 text-[13px] text-ink-faint">No runs yet.</p>
             ) : (
@@ -105,6 +105,8 @@ export function MetricsPage() {
                     <Th>Role</Th>
                     <Th>Backend</Th>
                     <Th>Runs</Th>
+                    <Th n>Prompt tokens</Th>
+                    <Th n>Peak context (avg)</Th>
                     <Th n>Cost (estimate)</Th>
                   </tr>
                 </thead>
@@ -121,6 +123,8 @@ export function MetricsPage() {
                           <span className="w-8 text-right tabular-nums">{u.runs}</span>
                         </div>
                       </td>
+                      <Td>{formatTokens(u.prompt_tokens)}</Td>
+                      <Td>{formatTokens(u.avg_peak_context)}</Td>
                       <Td>{formatCost(u.cost_usd)}</Td>
                     </tr>
                   ))}

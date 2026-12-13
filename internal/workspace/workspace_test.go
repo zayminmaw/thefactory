@@ -163,3 +163,65 @@ func TestWriteExcludeKeepsUnreadableFile(t *testing.T) {
 		t.Fatalf("exclude rewritten: %q", b)
 	}
 }
+
+// A card counts as merged after a squash or rebase merge too, not only a
+// merge commit, since cards that wait on it start only once it does.
+func TestMergedDetectsSquashAndRebase(t *testing.T) {
+	ctx := context.Background()
+	write := func(dir, name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, style := range []string{"none", "squash", "rebase", "other"} {
+		t.Run(style, func(t *testing.T) {
+			m, p, src := setup(t, true)
+			if err := m.Sync(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			wt, _, err := m.CreateWorktree(ctx, p, "FAC-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(wt, "b.txt", "b")
+			git(t, wt, "add", "b.txt")
+			git(t, wt, "commit", "-q", "-m", "one")
+			write(wt, "c.txt", "c")
+			git(t, wt, "add", "c.txt")
+			git(t, wt, "commit", "-q", "-m", "two")
+			// Someone else lands work on main first, so no merge is a fast-forward.
+			write(src, "z.txt", "z")
+			git(t, src, "add", "z.txt")
+			git(t, src, "commit", "-q", "-m", "elsewhere")
+			switch style {
+			case "squash":
+				write(src, "b.txt", "b")
+				write(src, "c.txt", "c")
+				git(t, src, "add", ".")
+				git(t, src, "commit", "-q", "-m", "FAC-1 (#1)")
+			case "rebase":
+				write(src, "b.txt", "b")
+				git(t, src, "add", ".")
+				git(t, src, "commit", "-q", "-m", "one")
+				write(src, "c.txt", "c")
+				git(t, src, "add", ".")
+				git(t, src, "commit", "-q", "-m", "two")
+			case "other":
+				write(src, "b.txt", "different")
+				git(t, src, "add", ".")
+				git(t, src, "commit", "-q", "-m", "unrelated")
+			}
+			if err := m.Sync(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			got, err := m.Merged(ctx, p, "FAC-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := style == "squash" || style == "rebase"; got != want {
+				t.Fatalf("merged = %v, want %v", got, want)
+			}
+		})
+	}
+}

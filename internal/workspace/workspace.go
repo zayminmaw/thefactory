@@ -232,7 +232,10 @@ func (m *Manager) RunHook(ctx context.Context, wt, name, script string, timeout 
 	return out, nil
 }
 
-// Merged reports whether the card branch has landed in origin/<default>.
+// Merged reports whether the card branch has landed in origin/<default>, by
+// a merge commit, a fast-forward, a rebase merge or a squash merge. Cards
+// that wait on this one start only once it reports true, so a merge style
+// it misses would hold them forever.
 func (m *Manager) Merged(ctx context.Context, p Project, key string) (bool, error) {
 	repo := m.RepoPath(p.Name)
 	ref := "refs/heads/" + Branch(key)
@@ -248,8 +251,53 @@ func (m *Manager) Merged(ctx context.Context, p Project, key string) (bool, erro
 	// are failures.
 	_, err = m.Run.Git(ctx, repo, "merge-base", "--is-ancestor", sha, BaseRef(p))
 	var ee *exec.ExitError
-	if errors.As(err, &ee) && ee.ExitCode() == 1 {
-		return false, nil
+	if err == nil {
+		return true, nil
 	}
-	return err == nil, err
+	if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+		return false, err
+	}
+	// Rebase merge: every branch commit has a patch-equivalent upstream
+	// ("-" lines from git cherry; "+" marks one that has not landed).
+	out, err := m.Run.Git(ctx, repo, "cherry", BaseRef(p), sha)
+	if err != nil {
+		return false, err
+	}
+	if out != "" && !strings.Contains("\n"+out, "\n+") {
+		return true, nil
+	}
+	return m.squashMerged(ctx, repo, p, sha)
+}
+
+// squashMerged checks for a squash merge: it builds one commit holding the
+// branch's whole change and asks git cherry whether upstream has a commit
+// with the same patch. A squash whose conflicts were resolved by hand
+// differs from the branch, so it is not detected.
+func (m *Manager) squashMerged(ctx context.Context, repo string, p Project, sha string) (bool, error) {
+	args := []string{"-c", "user.name=thefactory", "-c", "user.email=thefactory@localhost",
+		"commit-tree", sha + "^{tree}", "-m", "thefactory squash-merge check"}
+	base, err := m.Run.Git(ctx, repo, "merge-base", BaseRef(p), sha)
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+		args = append(args, "-p", base)
+	case errors.As(err, &ee) && ee.ExitCode() == 1:
+		// No common history (a greenfield branch starts as an orphan): the
+		// check commit is a root commit holding the whole tree.
+	default:
+		return false, err
+	}
+	squash, err := m.Run.Git(ctx, repo, args...)
+	if err != nil {
+		return false, err
+	}
+	cherry := []string{"cherry", BaseRef(p), squash}
+	if base != "" {
+		cherry = append(cherry, base)
+	}
+	out, err := m.Run.Git(ctx, repo, cherry...)
+	if err != nil {
+		return false, err
+	}
+	return strings.HasPrefix(out, "-"), nil
 }

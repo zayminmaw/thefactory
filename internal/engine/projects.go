@@ -98,7 +98,7 @@ func (e *Engine) CreateProject(ctx context.Context, np NewProject) (*store.Proje
 		}
 		return nil, err
 	}
-	if err := e.goBG(func() { e.setupProject(e.life, p.ID) }); err != nil {
+	if err := e.ProjectBackground(p.ID, "setup", func(ctx context.Context) error { e.setupProject(ctx, p.ID); return nil }); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -106,6 +106,51 @@ func (e *Engine) CreateProject(ctx context.Context, np NewProject) (*store.Proje
 
 func (e *Engine) setStatus(ctx context.Context, id int64, status, detail string) {
 	e.updateProject(ctx, id, func(p *store.Project) { p.Status, p.StatusDetail = status, detail })
+}
+
+// The initializer card's fixed duties. The Ticket Writer adds the stack and
+// extra criteria on top (applyInitializer) but never replaces these.
+const initializerDuties = "add a test runner and Playwright, write .factory/factory.yaml, init.sh, CLAUDE.md and AGENTS.md, create .factory/memory/, and make the first commit."
+
+// initializerDescription is the card's text before the idea chat settles
+// the stack; initializerStackDescription is its text after.
+const initializerDescription = "Scaffold the stack chosen in the idea chat, " + initializerDuties
+
+// initializerStackHeading starts the Stack section the idea chat owns.
+const initializerStackHeading = "### Stack (from the idea chat)"
+
+func initializerStackDescription(stack string) string {
+	return "Scaffold the stack in the Stack section below, " + initializerDuties +
+		"\n\n" + initializerStackHeading + "\n\n" + strings.TrimSpace(stack)
+}
+
+// withInitializerStack writes stack into an initializer card's description.
+// The untouched default text becomes the full stack text. Otherwise only
+// the Stack section is replaced (up to the next ### heading), or added at
+// the end, so the human's own edits stay.
+func withInitializerStack(desc, stack string) string {
+	if strings.TrimSpace(desc) == initializerDescription {
+		return initializerStackDescription(stack)
+	}
+	section := initializerStackHeading + "\n\n" + strings.TrimSpace(stack)
+	i := strings.Index(desc, initializerStackHeading)
+	if i < 0 {
+		return strings.TrimRight(desc, "\n") + "\n\n" + section
+	}
+	rest := desc[i+len(initializerStackHeading):]
+	tail := ""
+	if j := strings.Index(rest, "\n### "); j >= 0 {
+		tail = "\n" + rest[j:]
+	}
+	return desc[:i] + section + tail
+}
+
+func initializerAC() []store.AC {
+	return []store.AC{
+		{Given: "a fresh clone", When: "I run the setup and test commands from .factory/factory.yaml", Then: "they succeed", Source: store.ACFactory},
+		{Given: "the app is started with preview.start", When: "I open ready_url", Then: "the page loads without console errors", Source: store.ACFactory},
+		{Given: "the repo", When: "I read CLAUDE.md and AGENTS.md", Then: "they point to .factory/memory/", Source: store.ACFactory},
+	}
 }
 
 func (e *Engine) setupProject(ctx context.Context, id int64) {
@@ -126,12 +171,7 @@ func (e *Engine) setupProject(ctx context.Context, id int64) {
 	if p.Settings.Greenfield {
 		c := &store.Card{ProjectID: id, Title: "Initialize the project", Kind: store.KindInitializer, Type: "chore", Priority: 0,
 			AllowProtected: true, RiskTier: board.TierHigh, RiskReasons: []string{"high: initializer card"},
-			Description: "Scaffold the stack chosen in the idea chat, add a test runner and Playwright, write .factory/factory.yaml, init.sh, CLAUDE.md and AGENTS.md, and make the first commit.",
-			AC: []store.AC{
-				{Given: "a fresh clone", When: "I run the setup and test commands from .factory/factory.yaml", Then: "they succeed"},
-				{Given: "the app is started with preview.start", When: "I open ready_url", Then: "the page loads without console errors"},
-				{Given: "the repo", When: "I read CLAUDE.md and AGENTS.md", Then: "they point to .factory/memory/"},
-			}}
+			Description: initializerDescription, AC: initializerAC()}
 		e.CreateCard(ctx, c)
 		e.setStatus(ctx, id, "ready", "greenfield: describe your idea in New idea, then send the initializer card to Ready")
 		return
@@ -489,44 +529,147 @@ func (e *Engine) checkMerged(ctx context.Context) {
 		e.Log.Error("merged check", "err", err)
 		return
 	}
-	projects := map[int64]*store.Project{} // nil entry: sync failed this pass
+	byProject := map[int64][]*store.Card{}
+	var order []int64
 	for _, c := range cards {
-		p, seen := projects[c.ProjectID]
-		if !seen {
-			if p, err = e.Store.GetProject(ctx, c.ProjectID); err == nil {
-				if _, err = e.sync(ctx, p); err != nil {
-					p = nil
-				}
-			}
-			if err != nil {
-				e.Log.Error("merged check: project skipped this pass", "project", c.ProjectID, "err", err)
-			}
-			projects[c.ProjectID] = p
+		if byProject[c.ProjectID] == nil {
+			order = append(order, c.ProjectID)
 		}
-		if p == nil {
-			continue
+		byProject[c.ProjectID] = append(byProject[c.ProjectID], c)
+	}
+	for _, id := range order {
+		_, err := e.projectMergeCheck(ctx, id, byProject[id])
+		if err != nil && !errors.Is(err, errRemoving) {
+			e.Log.Error("merged check: project skipped this pass", "project", id, "err", err)
 		}
+	}
+}
+
+// MergeCheck is what one merge check found among a project's pushed cards.
+type MergeCheck struct {
+	Merged  []string `json:"merged"`  // keys found merged by this check
+	Waiting []string `json:"waiting"` // keys pushed and still not merged
+}
+
+// CheckMergesNow fetches and checks the project's pushed cards for merges
+// at once, instead of waiting for the janitor's next pass. Cards waiting on
+// a newly merged card start on the scheduler's next tick.
+func (e *Engine) CheckMergesNow(ctx context.Context, projectID int64) (*MergeCheck, error) {
+	if _, err := e.Store.GetProject(ctx, projectID); err != nil {
+		return nil, err
+	}
+	cards, err := e.Store.DoneUnmerged(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mine := slices.DeleteFunc(cards, func(c *store.Card) bool { return c.ProjectID != projectID })
+	res, err := e.projectMergeCheck(ctx, projectID, mine)
+	if errors.Is(err, errRemoving) {
+		return nil, invalid("the project is being removed")
+	}
+	return res, err
+}
+
+// errRemoving reports that a project is being removed, so no new work on it
+// may start.
+var errRemoving = errors.New("project is being removed")
+
+// projectMergeCheck runs mergeCheck as work of the project, so removing the
+// project waits for it instead of deleting the clone under its sync. It
+// stops when ctx ends or the project is removed.
+func (e *Engine) projectMergeCheck(ctx context.Context, projectID int64, cards []*store.Card) (*MergeCheck, error) {
+	if len(cards) == 0 {
+		return &MergeCheck{Merged: []string{}, Waiting: []string{}}, nil
+	}
+	pctx, done, ok := e.beginProjectWork(projectID)
+	if !ok {
+		return nil, errRemoving
+	}
+	defer done()
+	wctx, cancel := context.WithCancel(pctx)
+	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	// Read the project again under the registration: a removal that
+	// finished first leaves nothing to check.
+	p, err := e.Store.GetProject(wctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	return e.mergeCheck(wctx, p, cards)
+}
+
+// mergeCheck syncs the project once, then marks each of its pushed cards
+// whose branch has landed in origin/<default> as merged.
+func (e *Engine) mergeCheck(ctx context.Context, p *store.Project, cards []*store.Card) (*MergeCheck, error) {
+	res := &MergeCheck{Merged: []string{}, Waiting: []string{}}
+	if len(cards) == 0 {
+		return res, nil
+	}
+	if _, err := e.sync(ctx, p); err != nil {
+		return nil, err
+	}
+	for _, c := range cards {
 		merged, err := e.WS.Merged(ctx, e.wsProject(p), c.Key)
+		if merged && err == nil {
+			err = e.markMerged(ctx, c.ID)
+		}
 		if err != nil {
 			e.Log.Error("merged check", "card", c.Key, "err", err)
-			continue
 		}
-		if !merged {
-			continue
-		}
-		unlock := e.lockCard(c.ID)
-		if cc, err := e.Store.GetCard(ctx, c.ID); err != nil {
-			e.Log.Error("merged check", "card", c.ID, "err", err)
+		if merged && err == nil {
+			res.Merged = append(res.Merged, c.Key)
 		} else {
-			cc.Merged = true
-			if err := e.Store.UpdateCard(ctx, cc); err != nil {
-				e.Log.Error("merged check", "card", c.ID, "err", err)
-			} else {
-				e.publishCard(cc)
-			}
+			res.Waiting = append(res.Waiting, c.Key)
 		}
-		unlock()
 	}
+	return res, nil
+}
+
+// markMerged records that a card's branch landed, under the card's lock.
+func (e *Engine) markMerged(ctx context.Context, id int64) error {
+	unlock := e.lockCard(id)
+	defer unlock()
+	c, err := e.Store.GetCard(ctx, id)
+	if err != nil {
+		return err
+	}
+	return e.setMerged(ctx, c)
+}
+
+// MarkMergedByHand records a pushed Done card as merged on the user's word.
+// It is the way out when the merge check cannot see the merge (a squash of a
+// pull request that changed on the host, conflicts resolved by hand) or the
+// pull request was closed because the work is no longer needed. Cards
+// waiting on it then start from origin/<default>, with or without its work.
+func (e *Engine) MarkMergedByHand(ctx context.Context, id int64) error {
+	unlock := e.lockCard(id)
+	defer unlock()
+	c, err := e.Store.GetCard(ctx, id)
+	if err != nil {
+		return err
+	}
+	switch {
+	case c.Merged:
+		return invalid("%s is already marked merged", c.Key)
+	case c.Column != board.Done || c.PushedSHA == "":
+		return invalid("only a Done card with a pushed branch can be marked merged")
+	}
+	if err := e.setMerged(ctx, c); err != nil {
+		return err
+	}
+	e.note(ctx, id, "human", "note", "Marked merged by you. Cards waiting on it can start.")
+	return nil
+}
+
+// setMerged saves c as merged; the caller holds the card's lock.
+func (e *Engine) setMerged(ctx context.Context, c *store.Card) error {
+	c.Merged = true
+	if err := e.Store.UpdateCard(ctx, c); err != nil {
+		return err
+	}
+	e.publishCard(c)
+	return nil
 }
 
 func (e *Engine) cleanWorktrees(ctx context.Context) {

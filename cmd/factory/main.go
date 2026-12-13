@@ -184,7 +184,8 @@ func serve(args []string) error {
 		addr = settings.Network.Listen
 	}
 	srv := &api.Server{E: e, StaticDir: *webDir, Version: version,
-		Terminal: &api.Terminal{Runner: runner, Commands: api.DefaultTerminalCommands(claudeBin, codexBin)}}
+		Terminal: &api.Terminal{Runner: runner, Lookup: api.BackendSignIns(backs),
+			OnExit: func() { go e.RefreshBackends(context.Background()) }}}
 	if settings.Network.Exposed {
 		srv.Password = settings.Network.Password
 		srv.AllowHosts = settings.Network.AllowHosts

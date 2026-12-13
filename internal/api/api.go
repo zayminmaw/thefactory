@@ -50,12 +50,14 @@ func (s *Server) Router() http.Handler {
 		r.Get("/sources", s.listSources)
 		r.Get("/projects/{id}", get(st.GetProject))
 		r.Patch("/projects/{id}", s.patchProject)
+		r.Delete("/projects/{id}", s.deleteProject)
 		r.Put("/projects/{id}/columns/{column}/mode", s.setColumnMode)
 		r.Get("/projects/{id}/setup", get(e.Setup))
 		r.Put("/projects/{id}/setup", s.saveSetup)
 		r.Post("/projects/{id}/baseline", s.background("baseline", e.Baseline))
 		r.Post("/projects/{id}/onboard", s.background("onboard", e.Onboard))
 		r.Post("/projects/{id}/librarian", getStatus(http.StatusCreated, e.RunLibrarianNow))
+		r.Post("/projects/{id}/merges/check", get(e.CheckMergesNow))
 		r.Get("/projects/{id}/cards", get(func(ctx context.Context, id int64) ([]*store.Card, error) { return st.ListCards(ctx, id) }))
 		r.Post("/projects/{id}/cards", s.createCard)
 		r.Get("/projects/{id}/metrics", get(e.Metrics))
@@ -74,6 +76,7 @@ func (s *Server) Router() http.Handler {
 		r.Post("/cards/{id}/retry", act(e.RetryCard))
 		r.Post("/cards/{id}/cancel", act(invalidOnErr(e.CancelCardRun)))
 		r.Post("/cards/{id}/unlock-tests", act(e.UnlockTests))
+		r.Post("/cards/{id}/merged", act(e.MarkMergedByHand))
 
 		r.Get("/artifacts/{id}", s.getArtifact)
 		r.Get("/artifacts/{id}/files/*", s.getArtifactFile)
@@ -164,9 +167,12 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 
 func fail(w http.ResponseWriter, err error) {
 	var inv *engine.ErrInvalid
+	var busy *engine.ErrBusy
 	switch {
 	case errors.As(err, &inv):
 		writeErr(w, http.StatusBadRequest, inv.Msg)
+	case errors.As(err, &busy):
+		writeErr(w, http.StatusConflict, busy.Msg)
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not found")
 	default:
@@ -243,6 +249,18 @@ func withID(w http.ResponseWriter, r *http.Request, fn func(id int64)) {
 }
 
 // ---- handlers
+
+// deleteProject removes a project from the factory (never the user's repo).
+// ?force=1 cancels its running work first; without it, running work is a 409.
+func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
+	withID(w, r, func(id int64) {
+		if err := s.E.DeleteProject(r.Context(), id, r.URL.Query().Get("force") == "1"); err != nil {
+			fail(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "version": s.Version})
@@ -344,11 +362,10 @@ func (s *Server) saveSetup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) background(name string, fn func(context.Context, int64) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		withID(w, r, func(id int64) {
-			go func() {
-				if err := fn(context.Background(), id); err != nil {
-					slog.Error(name, "err", err)
-				}
-			}()
+			if err := s.E.ProjectBackground(id, name, func(ctx context.Context) error { return fn(ctx, id) }); err != nil {
+				fail(w, err)
+				return
+			}
 			writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 		})
 	}
@@ -607,7 +624,16 @@ func (s *Server) settingsView() map[string]any {
 	if off == nil {
 		off = []string{}
 	}
-	return map[string]any{"port": st.Port, "concurrency": st.Concurrency, "models": st.Models, "efforts": st.Efforts,
+	accounts := map[string]config.BackendAccounts{}
+	for name := range s.E.Backends {
+		a := st.Accounts[name]
+		if a.Names == nil {
+			a.Names = []string{}
+		}
+		a.Active = st.Account(name)
+		accounts[name] = a
+	}
+	return map[string]any{"accounts": accounts, "port": st.Port, "concurrency": st.Concurrency, "models": st.Models, "efforts": st.Efforts,
 		"tiers": config.ModelTiers, "effort_levels": config.EffortLevels, "retention": st.Retention,
 		"preview_ports": st.PreviewPorts, "stall_minutes": st.StallMinutes, "docker_socket": st.DockerSocket, "exposed": st.Network.Exposed,
 		"disabled_backends": off}

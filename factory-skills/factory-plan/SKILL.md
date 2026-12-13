@@ -15,9 +15,20 @@ Adapted for thefactory (non-interactive, single-shot) from MIT-licensed sources.
 
 Turn one card into a plan an implementer can follow in one fresh session, and a reviewer can check the result against. Plan, don't build: you produce decisions, not code.
 
-You run once, alone, with read-only tools. The factory renders your JSON into `plan.md`, so you write no files.
+You run once, alone, with read-only tools and WebSearch. The factory renders your JSON into `plan.md`, so you write no files.
 
 Support skills sit next to this one. When a step names one, read `../<name>/SKILL.md`.
+
+## Work in few turns
+
+Every turn re-sends this whole session, so each extra turn costs more than the last. Spend turns on judgment, not on fetching. None of this narrows what you check.
+
+- Read the context pack once, with the Read tool. Shell output that large gets cut off.
+- Put independent calls in one turn: read together the files you already know you need, and run independent searches together.
+- Read a file once. Read it again only if it changed.
+- Other `factory-*` skills belong to other roles. Read only this one and the support skills a step names.
+- The `Repo summary` counts the tracked files. When the repo is new or small, list or read it directly instead of searching it.
+- WebSearch is available for current versions and docs. Record what you confirm under `Verified facts` in the plan, so the implementer does not check it again.
 
 ## Read first
 

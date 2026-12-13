@@ -1,8 +1,10 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -54,6 +56,43 @@ type Settings struct {
 	// DisabledBackends lists agent CLIs the user turned off. The scheduler never starts a run on one;
 	// roles set to it fall back to an enabled backend.
 	DisabledBackends []string `yaml:"disabled_backends,omitempty" json:"disabled_backends"`
+	// Accounts holds, per backend, the extra sign-ins kept beside the CLI's
+	// own one and which of them runs use. Each lives in its own CLI config
+	// folder; the factory only points the CLI at it and never reads it.
+	Accounts map[string]BackendAccounts `yaml:"accounts,omitempty" json:"accounts"`
+}
+
+// BackendAccounts lists one backend's named sign-ins and the active one.
+type BackendAccounts struct {
+	Names []string `yaml:"names" json:"names"`
+	// Active is a name from Names, or DefaultAccount (also when empty).
+	Active string `yaml:"active,omitempty" json:"active"`
+}
+
+// DefaultAccount is the CLI's own config folder (~/.claude, ~/.codex).
+const DefaultAccount = "default"
+
+var accountName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// CheckAccounts validates one backend's account list.
+func CheckAccounts(a BackendAccounts) error {
+	for i, n := range a.Names {
+		if n == DefaultAccount || !accountName.MatchString(n) {
+			return fmt.Errorf("account name %q: use 1-32 lowercase letters, digits or dashes, not %q", n, DefaultAccount)
+		}
+		if slices.Contains(a.Names[:i], n) {
+			return fmt.Errorf("account %q is listed twice", n)
+		}
+	}
+	if a.Active != "" && a.Active != DefaultAccount && !slices.Contains(a.Names, a.Active) {
+		return fmt.Errorf("active account %q is not in the list", a.Active)
+	}
+	return nil
+}
+
+// Account is the active account for a backend: a name, or DefaultAccount.
+func (s Settings) Account(backend string) string {
+	return cmp.Or(s.Accounts[backend].Active, DefaultAccount)
 }
 
 // BackendEnabled reports whether the user has left a backend on.
@@ -118,8 +157,14 @@ func (s Settings) Effort(backend, tier, roleEffort string) string {
 	return s.Efforts[backend][tier]
 }
 
-// Validate checks the model and effort grids: known tiers and accepted efforts.
+// Validate checks the model and effort grids (known tiers, accepted
+// efforts) and the account lists.
 func (s Settings) Validate() error {
+	for b, a := range s.Accounts {
+		if err := CheckAccounts(a); err != nil {
+			return fmt.Errorf("accounts.%s: %w", b, err)
+		}
+	}
 	for name, grid := range map[string]map[string]map[string]string{"models": s.Models, "efforts": s.Efforts} {
 		for b, tiers := range grid {
 			for t, v := range tiers {

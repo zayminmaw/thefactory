@@ -30,6 +30,10 @@ Reversible choices made without asking, each with the reason.
 
 Adjacent work this card must not do.
 
+### Verified facts
+
+What you checked so the implementer need not check it again: dependency versions, commands and what they print, paths and APIs that exist. One line each, with its source (`file:line` or URL). Leave out anything you did not check yourself.
+
 ### Notes for the implementer
 
 Gotchas from memory, conventions to follow, commands to run.

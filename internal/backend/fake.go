@@ -23,12 +23,16 @@ type Fake struct {
 	// Runner, when set, performs the fake agent's file and git changes as
 	// the agent user (container mode).
 	Runner *sandbox.Runner
+	accountHolder
 }
+
+// SignIn: the fake backend has nothing to sign in to.
+func (f *Fake) SignIn() (SignIn, bool) { return SignIn{}, false }
 
 func (f *Fake) Name() string { return f.BackendName }
 
 func (f *Fake) Status(ctx context.Context) (Status, error) {
-	return Status{Name: f.BackendName, Installed: true, Version: "fake", SignedIn: true, Detail: "fake backend"}, nil
+	return Status{Name: f.BackendName, Account: f.account(), Installed: true, Version: "fake", SignedIn: true, Detail: "fake backend"}, nil
 }
 
 func (f *Fake) Check(ctx context.Context, model string) error { return nil }
@@ -54,6 +58,9 @@ func (f *Fake) Run(ctx context.Context, spec RunSpec) (<-chan Event, error) {
 			res = fakeDefault(spec, f.Runner)
 		}
 		ch <- Event{Kind: EvText, Text: fmt.Sprintf("[fake %s] %s", spec.Skill, res.Text), TurnCount: 1}
+		if res.RateLimited {
+			ch <- Event{Kind: EvRateLimit, Text: res.Error} // as the real adapters report it
+		}
 		ch <- Event{Kind: EvResult, Result: res}
 	}()
 	return ch, nil
@@ -110,9 +117,10 @@ func fakeDefault(spec RunSpec, rn *sandbox.Runner) *Result {
 		fakeSh(rn, wt, `mkdir -p .factory/memory && printf '\n- Remove stray broken.txt files before CI.\n' >> .factory/memory/gotchas.md`)
 		return ok(map[string]any{"title": "Note the broken.txt trap", "rationale": "seen on 3 cards", "files_changed": []string{".factory/memory/gotchas.md"}})
 	case "factory-write-tickets":
-		return ok(map[string]any{"reply": "Here is a first card.", "project_md": "# Project\n\nA demo.\n", "cards": []map[string]any{{
-			"title": "Show a greeting", "description": "Greet the user.", "type": "feature", "priority": 2,
-			"acceptance_criteria": []map[string]string{{"given": "the home page", "when": "it loads", "then": "it says hello"}}, "blocked_by_titles": []string{}}}})
+		return ok(map[string]any{"reply": "Here is a first card.", "project_md": "# Project\n\nA demo.\n",
+			"initializer": map[string]any{"stack": "Plain shell scripts.", "acceptance_criteria": []map[string]string{}}, "cards": []map[string]any{{
+				"title": "Show a greeting", "description": "Greet the user.", "type": "feature", "priority": 2,
+				"acceptance_criteria": []map[string]string{{"given": "the home page", "when": "it loads", "then": "it says hello"}}, "blocked_by_titles": []string{}}}})
 	case "factory-onboard":
 		return ok(map[string]any{"summary": "a demo repo", "languages": []string{"shell"}, "package_manager": "",
 			"commands":   map[string]string{"setup": "", "lint": "", "typecheck": "", "test": "test ! -f broken.txt && { test ! -f e2e/feature.spec.txt || test -f src/feature.txt; }", "test_related": "", "build": "", "e2e": "test ! -f e2e/feature.spec.txt || test -f src/feature.txt"},

@@ -216,6 +216,9 @@ func TestAPIMatchesOpenAPI(t *testing.T) {
 	c.do("GET", "/api/settings", nil, 200)
 	c.do("PATCH", "/api/settings", map[string]any{"concurrency": map[string]int{"per_backend": 3, "build": 2}}, 200)
 	c.do("PATCH", "/api/settings", map[string]any{"concurrency": map[string]int{"per_backend": 99, "build": 2}}, 400)
+	c.do("PATCH", "/api/settings", map[string]any{"accounts": map[string]any{"claude": map[string]any{"names": []string{"work"}, "active": "work"}}}, 200)
+	c.do("PATCH", "/api/settings", map[string]any{"accounts": map[string]any{"claude": map[string]any{"names": []string{"Bad Name"}, "active": "default"}}}, 400)
+	c.do("GET", "/api/backends", nil, 200)
 	c.do("GET", "/api/projects/"+pid+"/metrics", nil, 200)
 	var idea struct{ ID int64 }
 	json.Unmarshal(c.do("POST", "/api/ideas", map[string]any{"project_id": p.ID, "message": "a todo app"}, 202), &idea)
@@ -223,6 +226,10 @@ func TestAPIMatchesOpenAPI(t *testing.T) {
 	c.do("GET", "/api/ideas/"+itoa(idea.ID), nil, 200)
 	c.do("POST", "/api/projects/"+pid+"/librarian", nil, 201)
 	c.do("DELETE", "/api/cards/"+cid, nil, 200)
+	c.do("DELETE", "/api/projects/"+pid+"?force=1", nil, 204)
+	c.do("GET", "/api/projects/"+pid, nil, 404)
+	c.do("DELETE", "/api/projects/"+pid, nil, 404)
+	c.do("POST", "/api/projects/"+pid+"/baseline", nil, 404)
 }
 
 func TestGuard(t *testing.T) {

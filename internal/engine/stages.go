@@ -128,7 +128,48 @@ func (e *Engine) threadSection(ctx context.Context, cardID int64) (section, erro
 		}
 		fmt.Fprintf(&b, "- [%s, %s] %s\n", m.Author, m.Kind, strings.ReplaceAll(m.Body, "\n", "\n  "))
 	}
-	return section{Title: "Card thread: questions and answers", Body: b.String(), Data: true}, nil
+	body := b.String()
+	if body != "" {
+		// The card may have been edited since a message was written, so a
+		// stale question must not outrank the card it asked about.
+		body = "Oldest first. Earlier messages may describe an earlier version of the card. Where a message disagrees with the Card section above (description, criteria, protected paths), the Card section is current.\n\n" + body
+	}
+	return section{Title: "Card thread: questions and answers", Body: body, Data: true}, nil
+}
+
+// blockersSection lists the unfinished cards this one waits on. A spec check
+// can run before they are done, so without it the Spec Checker reads the repo
+// as it is now and asks about code a blocker is about to write.
+func (e *Engine) blockersSection(ctx context.Context, c *store.Card) (section, error) {
+	const maxDesc = 2000
+	// The store owns what counts as unfinished; the scheduler waits on the same set.
+	pending, err := e.Store.PendingAmong(ctx, c.BlockedBy)
+	if err != nil {
+		return section{}, fmt.Errorf("blocking cards: %w", err)
+	}
+	var b strings.Builder
+	for _, id := range c.BlockedBy {
+		if !pending[id] {
+			continue
+		}
+		bc, err := e.Store.GetCard(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // deleted since the check above
+		}
+		if err != nil {
+			return section{}, fmt.Errorf("blocking card %d: %w", id, err)
+		}
+		where := "now in " + bc.Column
+		if bc.Column == board.Done {
+			where = "pushed, not merged yet"
+		}
+		desc := strings.TrimSpace(bc.Description)
+		if r := []rune(desc); len(r) > maxDesc {
+			desc = string(r[:maxDesc]) + "…"
+		}
+		fmt.Fprintf(&b, "### %s: %s (%s)\n\n%s\n\n", bc.Key, bc.Title, where, fence(desc))
+	}
+	return section{Title: "Cards this one waits on", Body: b.String(), Data: true}, nil
 }
 
 func (e *Engine) repoSummary(ctx context.Context, dir string) section {
@@ -202,9 +243,20 @@ func (e *Engine) stageSpecCheck(ctx context.Context, cardID, gen int64) error {
 	if err != nil {
 		return err
 	}
+	blockers, err := e.blockersSection(ctx, se.card)
+	if err != nil {
+		return err
+	}
+	sections := []section{thread, blockers, e.repoSummary(ctx, repo), e.memorySection(repo, cardText(se.card))}
+	if se.card.Kind == store.KindInitializer {
+		sections = append(sections, initializerSection())
+	}
+	prompt := "Check whether this card is ready to plan and build. Return pass, or the questions a human must answer first."
+	if blockers.Body != "" {
+		prompt += " This card is planned and built only after the cards under \"Cards this one waits on\" are done: treat what they will create as already there, and do not ask about it."
+	}
 	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleSpecChecker, Dir: repo,
-		Prompt:   "Check whether this card is ready to plan and build. Return pass, or the questions a human must answer first.",
-		Sections: []section{thread, e.repoSummary(ctx, repo), e.memorySection(repo, cardText(se.card))}})
+		Prompt: prompt, Sections: sections})
 	if err != nil {
 		return err
 	}
@@ -348,6 +400,9 @@ func (e *Engine) stagePlanning(ctx context.Context, cardID, gen int64) error {
 		return err
 	}
 	se.card.RiskTier = tier
+	if err := e.holdForOverlap(ctx, se, gen, plan.Files); err != nil {
+		return err
+	}
 	if testAuthorOn(se.cfg, se.card) {
 		if err := e.runTestAuthor(ctx, se, gen, md); err != nil {
 			return err
@@ -385,7 +440,7 @@ func mergeReasons(lists ...[]string) []string {
 }
 
 func initializerSection() section {
-	return section{Title: "Initializer card", Body: `This card sets up a new project from nothing. The result must include:
+	return section{Title: "Initializer card", Body: `This card sets up a new project from nothing, so the repo is empty and .factory/memory/ does not exist yet: this card creates it. It may edit protected paths (.factory/). The result must include:
 - the chosen stack scaffolded and building,
 - a unit test runner with at least one passing test,
 - Playwright with one E2E test against the running app,

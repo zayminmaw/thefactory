@@ -9,7 +9,7 @@
 | `acceptance_criteria` | id, card\_id, ac\_key (`AC-1`), given, when, then, locked |
 | `card_events` | id, card\_id, from\_column, to\_column, actor (human, role, system), reason, at |
 | `thread_messages` | id, card\_id, author (human or role), body, kind (question, answer, note), at |
-| `runs` | id, card\_id, role, backend, model, attempt, status, exit\_code, started\_at, ended\_at, cost\_estimate\_usd, session\_id |
+| `runs` | id, card\_id, role, backend, model, attempt, status (running, succeeded, failed, cancelled, stalled, rate\_limited), exit\_code, started\_at, ended\_at, cost\_estimate\_usd, session\_id |
 | `run_events` | run\_id, seq, type, payload (compressed JSON) |
 | `artifacts` | id, card\_id, run\_id, kind (plan, review, ci\_log, playwright\_report, changelog, contract\_tests), path or blob, sha256 |
 | `gates` | id, card\_id, kind, status (open, approved, rejected), decided\_by, decided\_at, note |
@@ -26,7 +26,7 @@
 The full contract is `api/openapi.yaml`; the board's TypeScript client is generated from it and a Go test validates live responses against it. Main routes:
 
 
-- `GET/POST /api/projects`, `GET/PATCH /api/projects/{id}`
+- `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{id}` (DELETE removes the project from the factory, see [setup.md](setup.md#removing-a-project))
 - `GET/POST /api/projects/{id}/cards`, `GET/PATCH/DELETE /api/cards/{id}`
 - `POST /api/cards/{id}/move` with `{to_column}`; the server checks the move is allowed
 - `POST /api/cards/{id}/thread` (answer a question)
@@ -37,7 +37,7 @@ The full contract is `api/openapi.yaml`; the board's TypeScript client is genera
 - `GET /api/backends`, `POST /api/backends/{name}/check`
 - `POST /api/ideas` (Ticket Writer chat turn), `GET /api/ideas/{id}`
 - `GET/PUT /api/projects/{id}/setup`, `POST /api/projects/{id}/baseline`, `PUT /api/projects/{id}/columns/{column}/mode`
-- `GET /api/projects/{id}/metrics`, `GET/PATCH /api/settings`, `GET /api/terminal` (WebSocket sign-in terminal)
+- `GET /api/projects/{id}/metrics`, `GET/PATCH /api/settings`, `GET /api/terminal` (WebSocket sign-in terminal, the fallback to the command each backend reports in `sign_in`)
 
 The API refuses requests whose Host is not loopback (DNS rebinding), cross-origin mutations, and non-JSON mutations (CSRF).
 
@@ -78,4 +78,4 @@ hooks:
 
 Path patterns (`risk.high_paths`, `protected_paths`) are doublestar globs. A pattern that does not parse is rejected when `factory.yaml` loads. A card whose worktree holds a `factory.yaml` that cannot be loaded stops in Needs you with the error; it never falls back to defaults. If a malformed pattern reaches the risk rules anyway, it counts as a match, so it raises the tier rather than passing silently.
 
-Factory-wide settings (ports, concurrency, tier-to-model mapping, retention) live in a separate file, `/data/settings.yaml` in the volume, not in the target repo.
+Factory-wide settings (ports, concurrency, tier-to-model mapping, retention, each backend's accounts and the active one) live in a separate file, `/data/settings.yaml` in the volume, not in the target repo.

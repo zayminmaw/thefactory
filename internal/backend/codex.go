@@ -19,11 +19,18 @@ type Codex struct {
 	// Bypass turns off Codex's own sandbox for edit+bash roles, for use
 	// inside the factory container where the container is the sandbox.
 	Bypass bool
+	accountHolder
 }
 
 func (c *Codex) Name() string { return "codex" }
 
 func (c *Codex) bin() string { return cmp.Or(c.Bin, "codex") }
+
+func (c *Codex) accountEnv() []string { return AccountEnv("codex", c.account(), c.Runner.Home()) }
+
+func (c *Codex) SignIn() (SignIn, bool) {
+	return SignIn{Key: "codex-login", Argv: []string{c.bin(), "login", "--device-auth"}, Env: c.accountEnv()}, true
+}
 
 // Args builds the command line; schemaPath and lastMsgPath are files in the
 // run directory. Exported for adapter tests.
@@ -32,16 +39,26 @@ func (c *Codex) Args(spec RunSpec, schemaPath, lastMsgPath string) []string {
 	if spec.Skill != "" {
 		prompt = "Use the $" + spec.Skill + " skill.\n\n" + prompt
 	}
-	args := []string{"exec", "--json", "--color", "never", "--skip-git-repo-check", "-C", spec.Worktree, "-c", `approval_policy="never"`}
-	switch spec.Tools {
-	case ToolsEditBash, ToolsEdit:
-		if c.Bypass {
-			args = append(args, "--dangerously-bypass-approvals-and-sandbox")
-		} else {
-			args = append(args, "-s", "workspace-write")
-		}
+	// `codex exec resume [OPTIONS] <id> <prompt>` continues a thread. It takes
+	// neither --color, -C nor -s: it runs in the process's directory (the
+	// worktree) and takes the sandbox as a config override.
+	resume := spec.ResumeSession != ""
+	args := []string{"exec", "--json", "--color", "never", "--skip-git-repo-check", "-C", spec.Worktree}
+	if resume {
+		args = []string{"exec", "resume", "--json", "--skip-git-repo-check"}
+	}
+	args = append(args, "-c", `approval_policy="never"`)
+	mode := "read-only"
+	if spec.Tools == ToolsEditBash || spec.Tools == ToolsEdit {
+		mode = "workspace-write"
+	}
+	switch {
+	case mode == "workspace-write" && c.Bypass:
+		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
+	case resume:
+		args = append(args, "-c", fmt.Sprintf("sandbox_mode=%q", mode))
 	default:
-		args = append(args, "-s", "read-only")
+		args = append(args, "-s", mode)
 	}
 	if spec.Model != "" {
 		args = append(args, "-m", spec.Model)
@@ -55,14 +72,17 @@ func (c *Codex) Args(spec RunSpec, schemaPath, lastMsgPath string) []string {
 	if lastMsgPath != "" {
 		args = append(args, "-o", lastMsgPath)
 	}
-	if spec.ResumeSession != "" {
-		// `codex exec resume <id> <prompt>` continues a thread.
-		return append(append([]string{"exec", "resume", spec.ResumeSession}, args[1:]...), prompt)
+	if resume {
+		args = append(args, spec.ResumeSession)
 	}
 	return append(args, prompt)
 }
 
 func (c *Codex) Run(ctx context.Context, spec RunSpec) (<-chan Event, error) {
+	acct := c.accountEnv()
+	if err := makeAccountDir(ctx, c.Runner, "codex", c.account()); err != nil {
+		return nil, err
+	}
 	var schemaPath string
 	if len(spec.OutputSchema) > 0 {
 		dir := spec.Worktree
@@ -74,7 +94,7 @@ func (c *Codex) Run(ctx context.Context, spec RunSpec) (<-chan Event, error) {
 			return nil, err
 		}
 	}
-	return runProcess(ctx, c.Runner, spec.Worktree, spec.Env, nil, spec.MaxTurns, &codexParser{structured: schemaPath != ""}, c.bin(), c.Args(spec, schemaPath, "")...)
+	return runProcess(ctx, c.Runner, spec.Worktree, append(acct, spec.Env...), nil, spec.MaxTurns, &codexParser{structured: schemaPath != ""}, c.bin(), c.Args(spec, schemaPath, "")...)
 }
 
 // strictSchema adds additionalProperties:false to every object, which the
@@ -148,7 +168,8 @@ type codexLine struct {
 
 func isRateLimit(s string) bool {
 	s = strings.ToLower(s)
-	return strings.Contains(s, "rate limit") || strings.Contains(s, "usage limit") || strings.Contains(s, "429")
+	return strings.Contains(s, "rate limit") || strings.Contains(s, "usage limit") ||
+		strings.Contains(s, "hit your limit") || strings.Contains(s, "429")
 }
 
 func (p *codexParser) Parse(line []byte) []Event {
@@ -232,7 +253,8 @@ func (p *codexParser) Finish(exitCode int, stderr string) Result {
 }
 
 func (c *Codex) Status(ctx context.Context) (Status, error) {
-	st := Status{Name: "codex"}
+	st := Status{Name: "codex", Account: c.account()}
+	env := AccountEnv("codex", st.Account, c.Runner.Home())
 	out, code, err := c.Runner.Run(ctx, "/", nil, 30*time.Second, nil, c.bin(), "--version")
 	if err != nil || code != 0 {
 		st.Detail = "codex CLI not installed"
@@ -240,7 +262,11 @@ func (c *Codex) Status(ctx context.Context) (Status, error) {
 	}
 	st.Installed = true
 	st.Version = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), "codex-cli"))
-	out, code, serr := c.Runner.Run(ctx, "/", nil, 30*time.Second, nil, c.bin(), "login", "status")
+	if err := makeAccountDir(ctx, c.Runner, "codex", st.Account); err != nil {
+		st.Detail = err.Error()
+		return st, nil
+	}
+	out, code, serr := c.Runner.Run(ctx, "/", env, 30*time.Second, nil, c.bin(), "login", "status")
 	if serr != nil {
 		st.Detail = "could not check sign-in: " + serr.Error()
 		return st, nil

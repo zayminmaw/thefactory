@@ -79,6 +79,10 @@ func (e *Engine) RefreshBackends(ctx context.Context) {
 			defer wg.Done()
 			st, _ := b.Status(ctx)
 			e.mu.Lock()
+			if st.Account != "" && st.Account != e.Settings.Account(name) {
+				e.mu.Unlock() // the account was switched while this check ran
+				return
+			}
 			bs := e.bstate[name]
 			bs.status = st
 			bs.checkedAt = time.Now()
@@ -108,6 +112,10 @@ type BackendView struct {
 	Limit            int    `json:"limit"`
 	RateLimitedUntil int64  `json:"rate_limited_until,omitempty"`
 	CheckedAt        int64  `json:"checked_at,omitempty"`
+	Account          string `json:"account"` // active account: a name from settings, or "default"
+	// SignIn is the vendor sign-in command for the active account, for the
+	// user to run in their own terminal; nil when the backend has none.
+	SignIn *SignInView `json:"sign_in,omitempty"`
 }
 
 func (e *Engine) BackendStatuses() []BackendView {
@@ -115,7 +123,8 @@ func (e *Engine) BackendStatuses() []BackendView {
 	defer e.mu.Unlock()
 	var out []BackendView
 	for name, st := range e.bstate {
-		v := BackendView{Name: name, Version: st.status.Version, Detail: st.status.Detail, Limit: e.Settings.Concurrency.PerBackend, Enabled: e.Settings.BackendEnabled(name)}
+		v := BackendView{Name: name, Version: st.status.Version, Detail: st.status.Detail, Limit: e.Settings.Concurrency.PerBackend,
+			Enabled: e.Settings.BackendEnabled(name), Account: e.Settings.Account(name), SignIn: e.signInView(name)}
 		for _, s := range e.running {
 			for _, b := range s.backends {
 				if b == name {
@@ -300,17 +309,28 @@ func (e *Engine) dispatch(ctx context.Context) {
 		e.Log.Error("dispatch", "err", err)
 		return
 	}
-	gating := map[int64]bool{} // project has an unfinished baseline/initializer card
+	// A project with an unfinished baseline or initializer card (including
+	// one pushed but not merged) runs only that card.
+	gating, err := e.Store.GatedProjects(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			e.Log.Error("dispatch", "err", err)
+		}
+		return
+	}
 	var deps []int64
 	for _, c := range cards {
-		if store.GatesProject(c.Kind) {
-			gating[c.ProjectID] = true
-		}
-		if c.Column == board.Ready {
+		if c.Column == board.Ready || c.Column == board.Building {
 			deps = append(deps, c.BlockedBy...)
 		}
 	}
-	done, _ := e.Store.DoneAmong(ctx, deps)
+	pending, err := e.Store.PendingAmong(ctx, deps)
+	if err != nil {
+		if ctx.Err() == nil {
+			e.Log.Error("dispatch", "err", err)
+		}
+		return
+	}
 	// Work closest to Done first, then by priority.
 	order := map[string]int{board.Verifying: 0, board.Review: 1, board.Building: 2, board.Planning: 3, board.Ready: 4, board.ToDo: 5}
 	sort.SliceStable(cards, func(i, j int) bool {
@@ -345,16 +365,25 @@ func (e *Engine) dispatch(ctx context.Context) {
 		if len(p.Settings.HooksFound) > 0 && !p.Settings.HooksConfirmed && c.Kind != store.KindSetup {
 			continue
 		}
-		if stage == board.Ready {
-			if gating[c.ProjectID] && !store.GatesProject(c.Kind) || slices.ContainsFunc(c.BlockedBy, func(id int64) bool { return !done[id] }) {
-				continue
-			}
-		}
-		cfg := configs[p.ID]
-		if !e.tryClaim(cardJob(c.ID), e.slotsFor(c, cfg, stageRoles(stage, cfg, c), board.BuildStage(stage))) {
+		// A card waits for its blocked_by cards before Planning, and again
+		// before Building: the server adds blockers when plans overlap.
+		blocked := slices.ContainsFunc(c.BlockedBy, func(id int64) bool { return pending[id] })
+		if stage == board.Ready && (blocked || gating[c.ProjectID] && !store.GatesProject(c.Kind)) {
 			continue
 		}
-		sctx, cancel := context.WithCancel(ctx)
+		if stage == board.Building && blocked {
+			continue
+		}
+		cfg := configs[p.ID]
+		pctx, pdone, ok := e.beginProjectWork(p.ID)
+		if !ok {
+			continue // the project is being removed
+		}
+		if !e.tryClaim(cardJob(c.ID), e.slotsFor(c, cfg, stageRoles(stage, cfg, c), board.BuildStage(stage))) {
+			pdone()
+			continue
+		}
+		sctx, cancel := context.WithCancel(pctx)
 		e.mu.Lock()
 		e.cancels[c.ID] = cancel
 		gen := e.gen[c.ID]
@@ -363,7 +392,8 @@ func (e *Engine) dispatch(ctx context.Context) {
 		if fresh, err := e.Store.GetCard(ctx, c.ID); err == nil {
 			e.publishCard(fresh)
 		}
-		if err := e.goBG(func() { e.runStage(sctx, c.ID, gen, stage) }); err != nil {
+		if err := e.goBG(func() { defer pdone(); e.runStage(sctx, c.ID, gen, stage) }); err != nil {
+			pdone()
 			cancel()
 			e.releaseJob(cardJob(c.ID))
 			return

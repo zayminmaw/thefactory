@@ -23,6 +23,7 @@ You run once, alone, with read-only tools. Nobody reads your chat. Your final JS
 1. The context pack, `.factory/run/<run-id>/context.md` (the path is in your prompt). Read all of it before opening any repo file.
    - `Card (data)`: title, type, description, acceptance criteria (AC) with ids such as `AC-1`.
    - `Card thread: questions and answers (data)`: earlier questions and the human's answers. Never ask again what is answered there.
+   - `Cards this one waits on (data)`, when present: unfinished cards that are planned and built before this one. The repo does not have their work yet. Treat what they will create (the scaffold, packages, commands, tables) as already there, and never ask about it.
    - `Repo summary` and `Project memory (.factory/memory, excerpts) (data)`.
 2. Then the repo: `.factory/memory/` (project.md non-goals, glossary.md, decisions/), and the code the card touches.
 
@@ -38,6 +39,7 @@ You run once, alone, with read-only tools. Nobody reads your chat. Your final JS
 1. **Restate the intent.** One or two sentences in your own words: who gets what, and how they would notice. If you cannot write it, that gap is your first question.
 2. **Find facts yourself.** Facts are your job, never the human's. Before asking anything, search the repo and memory:
    - **Already built?** Search by domain concept, not only the card's wording. If the behavior exists, say where in `summary`.
+   - **Not there yet?** If a card this one waits on will create it, that is not a question.
    - **Ruled out?** Check `project.md` non-goals and `decisions/`. If the card conflicts with a recorded decision, ask about it.
    - **Terms.** If a word in the card conflicts with `glossary.md` or with what the code calls the thing, ask which one is meant.
    - **Claims.** For a bug, read the code path the report describes and check that the claimed behavior can happen.

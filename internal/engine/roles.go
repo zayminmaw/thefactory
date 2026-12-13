@@ -5,6 +5,7 @@ import (
 
 	"thefactory/internal/backend"
 	"thefactory/internal/config"
+	"thefactory/internal/store"
 )
 
 // Role names (also used in runs.role and card backend overrides).
@@ -143,6 +144,10 @@ var schemaTickets = json.RawMessage(`{
  "properties":{
   "reply":{"type":"string","description":"Your chat message to the person."},
   "project_md":{"type":"string","description":"Draft .factory/memory/project.md, or empty if unchanged."},
+  "initializer":{"type":"object","description":"Greenfield only: the stack for the initializer card. Empty stack and [] leave the card unchanged.","properties":{
+    "stack":{"type":"string"},
+    "acceptance_criteria":{"type":"array","items":{"type":"object","properties":{"given":{"type":"string"},"when":{"type":"string"},"then":{"type":"string"}},"required":["given","when","then"]}}},
+    "required":["stack","acceptance_criteria"]},
   "cards":{"type":"array","items":{"type":"object","properties":{
     "title":{"type":"string"},"description":{"type":"string"},
     "type":{"type":"string","enum":["feature","bug","chore","spike"]},
@@ -151,7 +156,7 @@ var schemaTickets = json.RawMessage(`{
     "blocked_by_titles":{"type":"array","items":{"type":"string"}}},
     "required":["title","description","type","priority","acceptance_criteria","blocked_by_titles"]}}
  },
- "required":["reply","project_md","cards"]}`)
+ "required":["reply","project_md","initializer","cards"]}`)
 
 var schemaOnboard = json.RawMessage(`{
  "type":"object",
@@ -253,23 +258,33 @@ type librarianOut struct {
 	FilesChanged []string `json:"files_changed"`
 }
 
+// ticketAC is a criterion as the Ticket Writer returns it. It is kept apart
+// from store.AC so agent output cannot set ids or the locked flag.
+type ticketAC struct {
+	Given string `json:"given"`
+	When  string `json:"when"`
+	Then  string `json:"then"`
+}
+
+func (a ticketAC) toStore() store.AC { return store.AC{Given: a.Given, When: a.When, Then: a.Then} }
+
 type TicketCard struct {
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Type        string `json:"type"`
-	Priority    int    `json:"priority"`
-	AC          []struct {
-		Given string `json:"given"`
-		When  string `json:"when"`
-		Then  string `json:"then"`
-	} `json:"acceptance_criteria"`
-	BlockedByTitles []string `json:"blocked_by_titles"`
+	Title           string     `json:"title"`
+	Description     string     `json:"description"`
+	Type            string     `json:"type"`
+	Priority        int        `json:"priority"`
+	AC              []ticketAC `json:"acceptance_criteria"`
+	BlockedByTitles []string   `json:"blocked_by_titles"`
 }
 
 type ticketsOut struct {
-	Reply     string       `json:"reply"`
-	ProjectMD string       `json:"project_md"`
-	Cards     []TicketCard `json:"cards"`
+	Reply       string `json:"reply"`
+	ProjectMD   string `json:"project_md"`
+	Initializer struct {
+		Stack string     `json:"stack"`
+		AC    []ticketAC `json:"acceptance_criteria"`
+	} `json:"initializer"`
+	Cards []TicketCard `json:"cards"`
 }
 
 type OnboardOut struct {

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -164,14 +165,7 @@ func TestLowRiskCardFlowsToDoneAndPushes(t *testing.T) {
 	}
 
 	c := h.newCard(p, "Add feature")
-	h.waitFor("card done", func() bool {
-		cc := h.card(c.ID)
-		if cc.Column == board.NeedsYou {
-			g, _ := h.e.Store.OpenGateForCard(h.ctx, c.ID)
-			t.Fatalf("card escalated: %+v", g)
-		}
-		return cc.Column == board.Done
-	})
+	h.waitDone(c.ID)
 	got := h.card(c.ID)
 	if got.PushedSHA == "" || got.RiskTier != "low" {
 		t.Fatalf("card %+v", got)
@@ -623,5 +617,250 @@ func TestRunFailsWhenResetFails(t *testing.T) {
 	defer cancel()
 	if err := e.Run(ctx); err == nil || ctx.Err() != nil {
 		t.Fatalf("Run with a closed store: err=%v ctx=%v, want an immediate error", err, ctx.Err())
+	}
+}
+
+// Switching a backend's account hands it to the adapter, marks the backend
+// unchecked (so nothing starts on an account that may be signed out) until
+// the re-check, and clears a rate limit that belonged to the old account.
+func TestAccountSwitch(t *testing.T) {
+	h := newHarness(t, nil)
+	h.waitFor("backends checked", func() bool { return h.e.backendUsable("claude") })
+	h.e.markRateLimited("claude", time.Now().Add(time.Hour))
+	if _, err := h.e.PatchSettings(SettingsPatch{Accounts: map[string]config.BackendAccounts{"claude": {Names: []string{"work"}, Active: "work"}}}); err != nil {
+		t.Fatal(err)
+	}
+	h.e.mu.Lock()
+	rl := h.e.bstate["claude"].rateLimitUntil
+	h.e.mu.Unlock()
+	if !rl.IsZero() {
+		t.Fatal("rate limit of the old account kept")
+	}
+	h.waitFor("re-checked on the new account", func() bool {
+		for _, v := range h.e.BackendStatuses() {
+			if v.Name == "claude" && v.Account == "work" && v.State == "ready" {
+				return true
+			}
+		}
+		return false
+	})
+	for _, bad := range []config.BackendAccounts{{Names: []string{"default"}}, {Names: []string{"a"}, Active: "b"}} {
+		if _, err := h.e.PatchSettings(SettingsPatch{Accounts: map[string]config.BackendAccounts{"claude": bad}}); err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+	if _, err := h.e.PatchSettings(SettingsPatch{Accounts: map[string]config.BackendAccounts{"gpt": {}}}); err == nil {
+		t.Fatal("unknown backend accepted")
+	}
+	h.e.PatchSettings(SettingsPatch{Accounts: map[string]config.BackendAccounts{"claude": {Names: []string{"work"}, Active: "default"}}})
+	if a := h.e.Settings.Account("claude"); a != "default" {
+		t.Fatalf("account = %s", a)
+	}
+}
+
+// The sign-in command goes through docker compose exec as the agent user in
+// the container, and runs plain on the host.
+func TestSignInView(t *testing.T) {
+	c := &backend.Claude{Bin: "claude", Runner: &sandbox.Runner{AgentUser: "agent", AgentHome: "/home/agent"}}
+	c.SetAccount("work")
+	e := &Engine{Backends: map[string]backend.Backend{"claude": c, "fake": &backend.Fake{BackendName: "fake"}}, Runner: c.Runner}
+	got := e.signInView("claude")
+	want := "docker compose exec -u agent -e CLAUDE_CONFIG_DIR=/home/agent/.claude-work factory claude auth login"
+	if got == nil || got.Command != want || got.Key != "claude-login" {
+		t.Fatalf("container: %+v", got)
+	}
+	host := &backend.Codex{Bin: "/opt/my tools/codex", Runner: &sandbox.Runner{}}
+	e = &Engine{Backends: map[string]backend.Backend{"codex": host}, Runner: host.Runner}
+	if got := e.signInView("codex"); got == nil || got.Command != "'/opt/my tools/codex' login --device-auth" {
+		t.Fatalf("host: %+v", got)
+	}
+	if e := (&Engine{Backends: map[string]backend.Backend{"fake": &backend.Fake{}}}); e.signInView("fake") != nil {
+		t.Fatal("fake backend has no sign-in")
+	}
+}
+
+// Removing a project refuses while its work runs, cancels it with force,
+// deletes the factory's copies and records, and lets the same repo be added
+// again from scratch.
+func TestDeleteProject(t *testing.T) {
+	h := newHarness(t, nil)
+	p := h.project()
+	fakes := []*backend.Fake{h.e.Backends["claude"].(*backend.Fake), h.e.Backends["codex"].(*backend.Fake)}
+	for _, f := range fakes {
+		f.Delay = time.Hour // the next agent step blocks until cancelled
+	}
+	c := h.newCard(p, "Slow card")
+	h.waitFor("card running", func() bool { return h.card(c.ID).RunState == "running" })
+
+	var busy *ErrBusy
+	if err := h.e.DeleteProject(h.ctx, p.ID, false); !errors.As(err, &busy) {
+		t.Fatalf("want ErrBusy while a run is going, got %v", err)
+	}
+	start := time.Now()
+	if err := h.e.DeleteProject(h.ctx, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Fatalf("forced removal took %s", d)
+	}
+	if _, err := h.e.Store.GetProject(h.ctx, p.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("project still stored: %v", err)
+	}
+	if _, err := h.e.Store.GetCard(h.ctx, c.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("card still stored: %v", err)
+	}
+	for _, dir := range []string{h.e.WS.ProjectDir(p.Name), h.e.draftDir(p), h.e.Pusher.MirrorPath(p.Name)} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("%s left behind (%v)", dir, err)
+		}
+	}
+	if err := h.e.DeleteProject(h.ctx, p.ID, false); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("second removal: %v", err)
+	}
+
+	for _, f := range fakes {
+		f.Delay = 0
+	}
+	// SQLite may hand the same id out again; the new project must start clean.
+	again := h.project()
+	cards, _ := h.e.Store.ListCards(h.ctx, again.ID)
+	if len(cards) != 1 || cards[0].Kind != store.KindSetup {
+		t.Fatalf("re-added project cards: %+v", cards)
+	}
+}
+
+// The Ticket Writer's stack lands in the initializer card on top of its fixed
+// duties, extra criteria are capped and never repeat a fixed one, and a card
+// that has left To do is left alone.
+func TestApplyInitializerStack(t *testing.T) {
+	h := newHarness(t, nil)
+	p := h.project()
+	c := &store.Card{ProjectID: p.ID, Title: "Initialize the project", Kind: store.KindInitializer, Type: "chore",
+		AllowProtected: true, Description: initializerDescription, AC: initializerAC()}
+	if err := h.e.CreateCard(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	var out ticketsOut
+	out.Initializer.Stack = "Next.js web app, NestJS API, Prisma with PostgreSQL."
+	type ac = ticketAC
+	// Restatements of the fixed criteria (case, spacing and a trailing stop
+	// aside) and a repeated extra are dropped before the cap applies.
+	out.Initializer.AC = []ac{
+		{"A fresh  clone", "I run the setup and test commands from .factory/factory.yaml.", "they succeed without Docker"},
+		{"the repo", "I read CLAUDE.md and AGENTS.md", "they point to .factory/memory/"},
+		{"a fresh clone", "I run pnpm test", "it passes"},
+		{"a fresh clone", "I run pnpm test", "it passes"},
+	}
+	for i := 0; i < maxInitializerExtraAC; i++ {
+		out.Initializer.AC = append(out.Initializer.AC, ac{"the API", fmt.Sprintf("I call route %d", i), "it answers"})
+	}
+	note := h.e.applyInitializer(h.ctx, c.ID, out)
+	got := h.card(c.ID)
+	if !strings.Contains(got.Description, initializerDuties) || !strings.Contains(got.Description, "NestJS API") ||
+		strings.Contains(got.Description, "chosen in the idea chat") {
+		t.Fatalf("description = %q", got.Description)
+	}
+	if len(got.AC) != len(initializerAC())+maxInitializerExtraAC || !got.AllowProtected {
+		t.Fatalf("ac = %d, allow_protected = %v", len(got.AC), got.AllowProtected)
+	}
+	if w := got.AC[len(initializerAC())].When; w != "I run pnpm test" {
+		t.Fatalf("first extra criterion = %q, want the first non-repeat", w)
+	}
+	if n := got.AC[len(got.AC)-1].When; n != "I call route 1" {
+		t.Fatalf("last criterion = %q, want the cap after dropping repeats", n)
+	}
+	if !strings.Contains(note, "now names this stack") {
+		t.Fatalf("note = %q", note)
+	}
+
+	got.Column = board.Planning
+	if err := h.e.Store.UpdateCard(h.ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	out.Initializer.Stack = "Rails"
+	if note := h.e.applyInitializer(h.ctx, c.ID, out); !strings.Contains(note, "already started") {
+		t.Fatalf("note = %q", note)
+	}
+	if strings.Contains(h.card(c.ID).Description, "Rails") {
+		t.Fatal("a started initializer was rewritten")
+	}
+}
+
+// A later idea-chat turn replaces the Ticket Writer's own stack and
+// criteria but keeps what the human wrote: their criteria (an edited fixed
+// one included) and their description text outside the Stack section.
+func TestApplyInitializerKeepsHumanEdits(t *testing.T) {
+	h := newHarness(t, nil)
+	p := h.project()
+	c := &store.Card{ProjectID: p.ID, Title: "Initialize the project", Kind: store.KindInitializer, Type: "chore",
+		AllowProtected: true, Description: initializerDescription, AC: initializerAC()}
+	if err := h.e.CreateCard(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	var out ticketsOut
+	out.Initializer.Stack = "Rails with SQLite."
+	out.Initializer.AC = []ticketAC{{"a fresh clone", "I run bin/rails test", "it passes"}}
+	h.e.applyInitializer(h.ctx, c.ID, out)
+
+	// The human edits through the API: adds a criterion, rewords a fixed
+	// one, and adds a note above the Stack section.
+	got := h.card(c.ID)
+	ac := got.AC
+	ac[1].Then = "the page loads in under a second"
+	ac = append(ac, store.AC{Given: "the repo", When: "I run docker compose up", Then: "the app starts"})
+	desc := "Use pnpm, not npm.\n\n" + got.Description
+	if _, err := h.e.PatchCard(h.ctx, c.ID, CardPatch{Description: &desc, AC: &ac}); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Initializer.Stack = "Next.js with Prisma."
+	out.Initializer.AC = []ticketAC{{"a fresh clone", "I run pnpm test", "it passes"}}
+	h.e.applyInitializer(h.ctx, c.ID, out)
+	got = h.card(c.ID)
+	if !strings.HasPrefix(got.Description, "Use pnpm, not npm.") || !strings.Contains(got.Description, "Next.js with Prisma.") ||
+		strings.Contains(got.Description, "Rails") || strings.Count(got.Description, initializerStackHeading) != 1 {
+		t.Fatalf("description = %q", got.Description)
+	}
+	var whens []string
+	for _, a := range got.AC {
+		whens = append(whens, a.When)
+	}
+	want := []string{"I run the setup and test commands from .factory/factory.yaml", "I open ready_url", "I read CLAUDE.md and AGENTS.md",
+		"I run docker compose up", "I run pnpm test"}
+	if !slices.Equal(whens, want) {
+		t.Fatalf("criteria = %q, want %q", whens, want)
+	}
+	if got.AC[1].Then != "the page loads in under a second" {
+		t.Fatalf("edited fixed criterion = %q", got.AC[1].Then)
+	}
+}
+
+// The Spec Checker is told about the unfinished cards a card waits on, so it
+// does not ask about code they will write. Done and deleted ones are left out.
+func TestBlockersSection(t *testing.T) {
+	h := newHarness(t, nil)
+	p := h.project()
+	open := &store.Card{ProjectID: p.ID, Title: "Initialize the project", Type: "chore", Description: "Scaffold a pnpm monorepo."}
+	done := &store.Card{ProjectID: p.ID, Title: "Old work", Type: "chore", Column: board.Done}
+	for _, c := range []*store.Card{open, done} {
+		if err := h.e.CreateCard(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done.Column = board.Done
+	if err := h.e.Store.UpdateCard(h.ctx, done); err != nil {
+		t.Fatal(err)
+	}
+	c := &store.Card{ProjectID: p.ID, BlockedBy: []int64{open.ID, done.ID, 99999}}
+	sec, err := h.e.blockersSection(h.ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sec.Body, "Initialize the project") || !strings.Contains(sec.Body, "pnpm monorepo") ||
+		strings.Contains(sec.Body, "Old work") || !sec.Data {
+		t.Fatalf("section = %+v", sec)
+	}
+	if sec, _ := h.e.blockersSection(h.ctx, &store.Card{BlockedBy: []int64{done.ID}}); sec.Body != "" {
+		t.Fatalf("a card whose blockers are done got %q", sec.Body)
 	}
 }

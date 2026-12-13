@@ -17,8 +17,8 @@ What this means for the factory:
 
 | Rule | How the factory complies |
 | --- | --- |
-| Sign-in through Anthropic's flow | Setup opens a terminal in the container running `claude` (interactive `/login`) or `claude setup-token`. The CLI stores its own credentials in a Docker volume that it alone reads. |
-| No credential handling | The factory never reads, copies or logs `~/.claude` or `CLAUDE_CODE_OAUTH_TOKEN`. It only checks login state by running the CLI. |
+| Sign-in through Anthropic's flow | The user runs the CLI's own `claude auth login` in the container (`docker compose exec -u agent factory ...`), or the board opens the same command in a terminal on the page. The CLI stores its own credentials in a Docker volume that it alone reads. A named account is a separate `CLAUDE_CONFIG_DIR` folder in that volume. The factory sets the variable and never reads the folder. |
+| No credential handling | The factory never reads, copies or logs `~/.claude`, an account's `~/.claude-<name>` or `CLAUDE_CODE_OAUTH_TOKEN`. It only checks login state by running the CLI. |
 | API key path | Users may set `ANTHROPIC_API_KEY` in `.env`. That usage is billed to them. |
 | `--bare` mode | Not used with subscriptions. Per the [headless docs](https://code.claude.com/docs/en/headless), bare mode ignores claude.ai login and `CLAUDE_CODE_OAUTH_TOKEN`. Allowed only with an API key. |
 | One person per instance | The factory is single-user. Shared instances that pool one subscription are out of scope and documented as unsupported. |

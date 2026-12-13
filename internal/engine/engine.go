@@ -44,6 +44,7 @@ type Engine struct {
 	settingsMu sync.Mutex // project settings read-modify-write
 	cardMu     keyedMutex
 	projMu     keyedMutex                   // serializes git operations on a project's clone
+	overlapMu  keyedMutex                   // per project: one plan-overlap check at a time (overlap.go)
 	gen        map[int64]int64              // bumped when a human interrupts a card
 	cancels    map[int64]context.CancelFunc // running stage per card
 	bg         sync.WaitGroup               // stages, janitor, setup and idea runs; Run waits for them
@@ -54,6 +55,7 @@ type Engine struct {
 	bstate     map[string]*backendState
 	wake       chan struct{}
 	ideaBusy   map[int64]bool
+	pwork      map[int64]*projectWork // per project, see remove.go
 }
 
 // jobKey names a job that holds backend slots: "card:12", "onboard:3", "idea:5".
@@ -97,12 +99,36 @@ type stageSlot struct {
 func New(st *store.Store, b *bus.Bus, s config.Settings, backends map[string]backend.Backend, ws *workspace.Manager, rn *sandbox.Runner, p gitd.Pusher, pv *preview.Manager) *Engine {
 	e := &Engine{Store: st, Bus: b, Settings: s, Backends: backends, WS: ws, Runner: rn, Pusher: p, Previews: pv,
 		Log: slog.Default(), gen: map[int64]int64{}, cancels: map[int64]context.CancelFunc{},
-		running: map[jobKey]stageSlot{}, bstate: map[string]*backendState{}, wake: make(chan struct{}, 1), ideaBusy: map[int64]bool{}}
+		running: map[jobKey]stageSlot{}, bstate: map[string]*backendState{}, wake: make(chan struct{}, 1), ideaBusy: map[int64]bool{}, pwork: map[int64]*projectWork{}}
 	e.life, e.stopLife = context.WithCancel(context.Background())
 	for name := range backends {
 		e.bstate[name] = &backendState{}
 	}
+	e.applyAccounts(nil)
 	return e
+}
+
+// applyAccounts hands each backend its active account from settings. A
+// backend whose account changed from prev is marked unchecked until the
+// next status check, and its rate limit (which belonged to the old
+// account) is cleared. Callers hold e.mu, or own e exclusively.
+func (e *Engine) applyAccounts(prev map[string]string) []string {
+	var changed []string
+	for name, b := range e.Backends {
+		acct := e.Settings.Account(name)
+		if u, ok := b.(backend.AccountUser); ok {
+			u.SetAccount(acct)
+		}
+		if old, ok := prev[name]; ok && old != acct {
+			changed = append(changed, name)
+			if st := e.bstate[name]; st != nil {
+				st.status = backend.Status{Name: name, Account: acct, Installed: st.status.Installed, Version: st.status.Version,
+					Detail: "checking sign-in for account " + acct}
+				st.rateLimitUntil = time.Time{}
+			}
+		}
+	}
+	return changed
 }
 
 // Wake nudges the scheduler.

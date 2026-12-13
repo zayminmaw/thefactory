@@ -27,14 +27,22 @@ type Run struct {
 	EndedAt         *int64  `json:"ended_at"`
 	CostEstimateUSD float64 `json:"cost_estimate_usd"`
 	SessionID       string  `json:"session_id"`
+	// Token counts from the CLI. Prompt tokens are split by billing: new
+	// input, written to the prompt cache, read from it.
+	InputTokens       int64 `json:"input_tokens"`
+	CacheWriteTokens  int64 `json:"cache_write_tokens"`
+	CacheReadTokens   int64 `json:"cache_read_tokens"`
+	OutputTokens      int64 `json:"output_tokens"`
+	PeakContextTokens int64 `json:"peak_context_tokens"` // largest single-turn prompt
 }
 
-const runCols = `id, project_id, card_id, role, backend, model, attempt, status, exit_code, error, num_turns, started_at, ended_at, cost_estimate_usd, session_id`
+const runCols = `id, project_id, card_id, role, backend, model, attempt, status, exit_code, error, num_turns, started_at, ended_at, cost_estimate_usd, session_id, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, peak_context_tokens`
 
 func scanRun(sc scanner) (*Run, error) {
 	var r Run
 	var card, exit, ended sql.NullInt64
-	err := sc.Scan(&r.ID, &r.ProjectID, &card, &r.Role, &r.Backend, &r.Model, &r.Attempt, &r.Status, &exit, &r.Error, &r.NumTurns, &r.StartedAt, &ended, &r.CostEstimateUSD, &r.SessionID)
+	err := sc.Scan(&r.ID, &r.ProjectID, &card, &r.Role, &r.Backend, &r.Model, &r.Attempt, &r.Status, &exit, &r.Error, &r.NumTurns, &r.StartedAt, &ended, &r.CostEstimateUSD, &r.SessionID,
+		&r.InputTokens, &r.CacheWriteTokens, &r.CacheReadTokens, &r.OutputTokens, &r.PeakContextTokens)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -70,8 +78,10 @@ func (s *Store) CreateRun(ctx context.Context, r *Run) error {
 func (s *Store) FinishRun(ctx context.Context, r *Run) error {
 	now := Now()
 	r.EndedAt = &now
-	_, err := s.w.ExecContext(ctx, `UPDATE runs SET status=?, exit_code=?, error=?, num_turns=?, ended_at=?, cost_estimate_usd=?, session_id=?, model=? WHERE id=?`,
-		r.Status, r.ExitCode, r.Error, r.NumTurns, now, r.CostEstimateUSD, r.SessionID, r.Model, r.ID)
+	_, err := s.w.ExecContext(ctx, `UPDATE runs SET status=?, exit_code=?, error=?, num_turns=?, ended_at=?, cost_estimate_usd=?, session_id=?, model=?,
+		input_tokens=?, cache_write_tokens=?, cache_read_tokens=?, output_tokens=?, peak_context_tokens=? WHERE id=?`,
+		r.Status, r.ExitCode, r.Error, r.NumTurns, now, r.CostEstimateUSD, r.SessionID, r.Model,
+		r.InputTokens, r.CacheWriteTokens, r.CacheReadTokens, r.OutputTokens, r.PeakContextTokens, r.ID)
 	return err
 }
 
@@ -81,6 +91,11 @@ func (s *Store) GetRun(ctx context.Context, id int64) (*Run, error) {
 
 func (s *Store) ListRuns(ctx context.Context, cardID int64) ([]*Run, error) {
 	return queryAll(ctx, s, scanRun, `SELECT `+runCols+` FROM runs WHERE card_id=? ORDER BY id`, cardID)
+}
+
+// LatestRun returns a card's most recent run of a role.
+func (s *Store) LatestRun(ctx context.Context, cardID int64, role string) (*Run, error) {
+	return scanRun(s.r.QueryRowContext(ctx, `SELECT `+runCols+` FROM runs WHERE card_id=? AND role=? ORDER BY id DESC LIMIT 1`, cardID, role))
 }
 
 // FixerRunCounts counts Fixer runs per card in a project.
@@ -213,6 +228,29 @@ func (s *Store) GetArtifact(ctx context.Context, id int64) (*Artifact, error) {
 // LatestArtifact returns the newest artifact of a kind for a card.
 func (s *Store) LatestArtifact(ctx context.Context, cardID int64, kind string) (*Artifact, error) {
 	return scanArtifact(s.r.QueryRowContext(ctx, `SELECT id, card_id, run_id, kind, name, path, sha256, created_at, blob FROM artifacts WHERE card_id=? AND kind=? ORDER BY id DESC LIMIT 1`, cardID, kind), true)
+}
+
+// LatestArtifactBlobs returns, per card, the blob of its newest artifact of
+// a kind. Cards without one are absent.
+func (s *Store) LatestArtifactBlobs(ctx context.Context, kind string, cardIDs []int64) (map[int64][]byte, error) {
+	out := map[int64][]byte{}
+	if len(cardIDs) == 0 {
+		return out, nil
+	}
+	args := []any{kind}
+	for _, id := range cardIDs {
+		args = append(args, id)
+	}
+	type row struct {
+		card int64
+		blob []byte
+	}
+	rows, err := queryAll(ctx, s, func(sc scanner) (row, error) { var r row; return r, sc.Scan(&r.card, &r.blob) },
+		`SELECT card_id, blob FROM artifacts WHERE id IN (SELECT MAX(id) FROM artifacts WHERE kind=? AND card_id IN (`+placeholders(len(cardIDs))+`) GROUP BY card_id)`, args...)
+	for _, r := range rows {
+		out[r.card] = r.blob
+	}
+	return out, err
 }
 
 // ---- gates

@@ -95,12 +95,30 @@ export function positionAt(list: Pick<Card, "position">[], index: number): numbe
   return (before + after) / 2;
 }
 
-/** True when any blocked_by card exists and is not Done. */
-export function isBlocked(card: Pick<Card, "blocked_by">, byId: Map<number, Pick<Card, "column">>) {
-  return card.blocked_by.some((id) => {
+type Dep = Pick<Card, "column" | "pushed_sha" | "merged">;
+
+/**
+ * Why a card waits on its blocked_by cards, as the server's scheduler sees it:
+ * "card" while one is not Done, "merge" once all are Done but one is pushed
+ * and not merged yet (cards start from the default branch, so they need its
+ * work merged), "" when nothing holds it. A deleted card blocks nothing.
+ */
+export type BlockState = "" | "card" | "merge";
+
+export function blockState(card: Pick<Card, "blocked_by">, byId: Map<number, Dep>): BlockState {
+  let state: BlockState = "";
+  for (const id of card.blocked_by) {
     const dep = byId.get(id);
-    return dep !== undefined && dep.column !== "done";
-  });
+    if (!dep) continue;
+    if (dep.column !== "done") return "card";
+    if (awaitsMerge(dep)) state = "merge";
+  }
+  return state;
+}
+
+/** True when a Done card's pushed branch still waits for the user's merge. */
+export function awaitsMerge(card: Dep): boolean {
+  return card.column === "done" && !!card.pushed_sha && !card.merged;
 }
 
 const TIER_RANK: Record<string, number> = { "": 0, low: 1, medium: 2, high: 3 };

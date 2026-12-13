@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, RunEvent } from "../api/types";
-import { buildSteps, formatCost, liveToRunEvent, mergeRunEvents, summarizeTools } from "./runEvents";
+import { buildSteps, formatCost, formatTokens, liveToRunEvent, mergeRunEvents, summarizeTools } from "./runEvents";
 
 let seq = 0;
 const ev = (payload: AgentEvent): RunEvent => ({ run_id: 1, seq: ++seq, type: payload.kind, payload, at: 0 });
@@ -72,5 +72,15 @@ describe("formatCost", () => {
     expect(formatCost(undefined)).toBe("");
     expect(formatCost(0.0042)).toBe("$0.0042");
     expect(formatCost(1.5)).toBe("$1.50");
+  });
+});
+
+describe("formatTokens", () => {
+  it("leaves runs without token counts blank and compacts the rest", () => {
+    expect(formatTokens(0)).toBe("");
+    expect(formatTokens(950)).toBe("950");
+    expect(formatTokens(9487)).toBe("9.5k");
+    expect(formatTokens(22664)).toBe("23k");
+    expect(formatTokens(4_300_000)).toBe("4.3M");
   });
 });

@@ -4,18 +4,15 @@ import { api, unwrap } from "../api/client";
 import { qk, useBackends, useSettings } from "../api/queries";
 import type { Backend, Settings, SettingsPatch } from "../api/types";
 import { BACKEND_STATE_LABEL, BACKEND_TONE, BackendDot } from "../components/Badges";
-import { IconRefresh, IconTerminal, IconX } from "../components/icons";
+import { IconCheck, IconCopy, IconPlus, IconRefresh, IconTerminal, IconX } from "../components/icons";
 import { SignInTerminal, type TerminalCmd } from "../components/Terminal";
 import { useToast } from "../components/Toast";
 import { Badge, Button, Callout, cx, ErrorNote, Facts, Field, IconButton, Loading, Page, PageHeader, Panel, Switch } from "../components/ui";
 import { describeError } from "../lib/errors";
 import { dateTime, timeAgo } from "../lib/format";
 
-const SIGN_IN: { cmd: TerminalCmd; backend: string; label: string; detail: string }[] = [
-  { cmd: "claude-login", backend: "claude", label: "Sign in", detail: "Runs claude, then /login" },
-  { cmd: "claude-setup-token", backend: "claude", label: "Setup token", detail: "Runs claude setup-token" },
-  { cmd: "codex-login", backend: "codex", label: "Sign in", detail: "Runs codex login --device-auth" },
-];
+const DEFAULT_ACCOUNT = "default";
+const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 export function Agents() {
   const backends = useBackends();
@@ -49,7 +46,7 @@ export function Agents() {
               <IconTerminal /> Sign-in terminal
             </span>
           }
-          description="Finish sign-in in your browser; credentials stay in the CLI's own folder. An API key in .env works instead."
+          description="Runs the same sign-in command in the container. Finish sign-in in your browser; credentials stay in the account's own folder."
           actions={
             <IconButton label="Close terminal" onClick={() => setTerm(null)}>
               <IconX />
@@ -65,7 +62,7 @@ export function Agents() {
   );
 }
 
-function BackendCard({ b, term, onTerm }: { b: Backend; term: TerminalCmd | null; onTerm: (c: TerminalCmd) => void }) {
+function BackendCard({ b, term, onTerm }: { b: Backend; term: TerminalCmd | null; onTerm: (c: TerminalCmd | null) => void }) {
   const qc = useQueryClient();
   const toast = useToast();
   const toggle = useMutation({
@@ -92,6 +89,7 @@ function BackendCard({ b, term, onTerm }: { b: Backend; term: TerminalCmd | null
     },
   });
   const usage = b.limit ? Math.min(1, b.running / b.limit) : 0;
+  const termOpen = !!b.sign_in && term === b.sign_in.key;
   return (
     <div className={cx("flex flex-col gap-4 rounded-xl border border-line bg-surface p-5 shadow-card transition-opacity", !b.enabled && "opacity-70")}>
       <div className="flex items-start gap-3">
@@ -135,13 +133,124 @@ function BackendCard({ b, term, onTerm }: { b: Backend; term: TerminalCmd | null
           ...(b.rate_limited_until ? ([["Limited until", dateTime(b.rate_limited_until)]] as [string, string][]) : []),
         ]}
       />
-      <div className="flex flex-wrap gap-2 border-t border-line pt-4">
-        {SIGN_IN.filter((s) => s.backend === b.name).map((s) => (
-          <Button key={s.cmd} variant={term === s.cmd ? "primary" : "secondary"} title={s.detail} onClick={() => onTerm(s.cmd)}>
-            <IconTerminal size={14} /> {s.label}
+      <AccountPicker b={b} onSwitch={() => termOpen && onTerm(null)} />
+      {b.sign_in && (
+        <div className="flex flex-col gap-2 border-t border-line pt-4">
+          <div className="text-xs text-ink-muted">
+            Sign in to <span className="font-medium text-ink">{b.account}</span> by running this in your own terminal, then press Check:
+          </div>
+          <CopyCommand command={b.sign_in.command} />
+          <div>
+            <Button size="xs" variant={termOpen ? "primary" : "ghost"} title="Run the same command in a terminal on this page" onClick={() => onTerm(termOpen ? null : b.sign_in!.key)}>
+              <IconTerminal size={13} /> {termOpen ? "Close terminal" : "Or open a terminal here"}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CopyCommand({ command }: { command: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex items-start gap-2 rounded-lg border border-line bg-[#0c0c0e] px-3 py-2">
+      <code className="flex-1 font-mono text-xs leading-5 break-all text-zinc-200 select-all">{command}</code>
+      <IconButton
+        label={copied ? "Copied" : "Copy command"}
+        onClick={() =>
+          navigator.clipboard?.writeText(command).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          })
+        }
+      >
+        {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+      </IconButton>
+    </div>
+  );
+}
+
+// AccountPicker switches which sign-in the backend runs with. Each named
+// account is its own CLI config folder; default is the CLI's own.
+function AccountPicker({ b, onSwitch }: { b: Backend; onSwitch: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const settings = useSettings();
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const acc = settings.data?.accounts?.[b.name] ?? { names: [], active: DEFAULT_ACCOUNT };
+  const save = useMutation({
+    // The PATCH replaces this backend's list, so changes run one at a time.
+    scope: { id: "accounts" },
+    mutationFn: async (next: { names: string[]; active: string }) =>
+      unwrap(api.PATCH("/api/settings", { body: { accounts: { [b.name]: next } } })),
+    onSuccess: (s, next) => {
+      qc.setQueryData(qk.settings, s);
+      qc.invalidateQueries({ queryKey: qk.backends });
+      if (next.active !== acc.active) {
+        onSwitch();
+        toast(`${b.name} now uses the ${next.active} account`, "ok");
+      }
+      setAdding(false);
+      setName("");
+    },
+  });
+  const valid = ACCOUNT_NAME.test(name) && name !== DEFAULT_ACCOUNT && !acc.names.includes(name);
+  const add = () => valid && save.mutate({ names: [...acc.names, name], active: name });
+  const remove = () =>
+    acc.active !== DEFAULT_ACCOUNT &&
+    confirm(`Stop using the ${acc.active} account? Its sign-in folder stays in the agent's home; add the name again to use it.`) &&
+    save.mutate({ names: acc.names.filter((n) => n !== acc.active), active: DEFAULT_ACCOUNT });
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4 text-[13px]">
+      <span className="w-20 text-xs text-ink-muted">Account</span>
+      {adding ? (
+        <>
+          <input
+            className="h-8 w-40 py-0 font-mono text-[13px]"
+            aria-label={`New ${b.name} account name`}
+            placeholder="e.g. work"
+            value={name}
+            autoFocus
+            onChange={(e) => setName(e.target.value.toLowerCase())}
+            onKeyDown={(e) => e.key === "Enter" && add()}
+          />
+          <Button size="xs" variant="primary" disabled={!valid || save.isPending} onClick={add}>
+            Add
           </Button>
-        ))}
-      </div>
+          <Button size="xs" variant="ghost" onClick={() => setAdding(false)}>
+            Cancel
+          </Button>
+          {name && !valid && <span className="w-full text-xs text-err">Use lowercase letters, digits and dashes; a new name other than default.</span>}
+        </>
+      ) : (
+        <>
+          <select
+            className="h-8 py-0 text-[13px]"
+            aria-label={`${b.name} account`}
+            value={acc.active}
+            disabled={save.isPending || settings.isPending}
+            onChange={(e) => save.mutate({ names: acc.names, active: e.target.value })}
+          >
+            <option value={DEFAULT_ACCOUNT}>default</option>
+            {acc.names.map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+          <Button size="xs" variant="ghost" title="Add another sign-in for this CLI, e.g. a work account" onClick={() => setAdding(true)}>
+            <IconPlus size={13} /> Add account
+          </Button>
+          {acc.active !== DEFAULT_ACCOUNT && (
+            <Button size="xs" variant="danger-ghost" disabled={save.isPending} onClick={remove}>
+              Remove
+            </Button>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -159,8 +268,8 @@ function SettingsSection() {
   const settings = useSettings();
   if (settings.isPending) return <Loading what="settings" />;
   if (settings.error) return <ErrorNote error={settings.error} />;
-  // The agent switches also save settings; keep them from resetting unsaved edits here.
-  return <SettingsForm key={JSON.stringify({ ...settings.data, disabled_backends: undefined })} s={settings.data} />;
+  // The agent switches and account pickers also save settings; keep them from resetting unsaved edits here.
+  return <SettingsForm key={JSON.stringify({ ...settings.data, disabled_backends: undefined, accounts: undefined })} s={settings.data} />;
 }
 
 function SettingsForm({ s }: { s: Settings }) {

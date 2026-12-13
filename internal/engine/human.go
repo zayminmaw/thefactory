@@ -119,13 +119,13 @@ func (e *Engine) PatchCard(ctx context.Context, id int64, p CardPatch) (*store.C
 		c.IsDraft = *p.IsDraft
 	}
 	if p.AC != nil {
-		c.AC = *p.AC
+		c.AC = keepACSources(c.AC, *p.AC)
 	}
 	if err := e.Store.UpdateCard(ctx, c); err != nil {
 		return nil, err
 	}
 	if p.AC != nil {
-		if err := e.Store.SetAC(ctx, id, *p.AC); err != nil {
+		if err := e.Store.SetAC(ctx, id, c.AC); err != nil {
 			return nil, err
 		}
 	}
@@ -135,6 +135,24 @@ func (e *Engine) PatchCard(ctx context.Context, id int64, p CardPatch) (*store.C
 	}
 	e.publishCard(c)
 	return c, nil
+}
+
+// keepACSources returns the human's new criteria, each keeping the source of
+// an old criterion with exactly the same text. A criterion the human wrote
+// or edited has no source, so the idea chat never rewrites it.
+func keepACSources(old, next []store.AC) []store.AC {
+	src := map[[3]string]string{}
+	for _, a := range old {
+		if a.Source != "" {
+			src[[3]string{a.Given, a.When, a.Then}] = a.Source
+		}
+	}
+	out := make([]store.AC, len(next))
+	for i, a := range next {
+		a.Source = src[[3]string{a.Given, a.When, a.Then}]
+		out[i] = a
+	}
+	return out
 }
 
 // MoveCard applies a human drag.

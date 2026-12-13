@@ -65,7 +65,15 @@ export interface paths {
         get: operations["getProject"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * @description Removes the project from the factory: stops its work and previews, deletes
+         *     the factory's clone, worktrees, drafts and git mirror, and every record of
+         *     the project (cards, runs, gates, ideas). Never touches the user's repo, the
+         *     remote, or branches already pushed. Running work is a 409 unless force=1,
+         *     which cancels it first. If removal stops partway, the project stays frozen
+         *     with an error status and removing it again finishes the job.
+         */
+        delete: operations["deleteProject"];
         options?: never;
         head?: never;
         patch: operations["patchProject"];
@@ -156,6 +164,25 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["runLibrarian"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{id}/merges/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Fetch now and mark the project's pushed cards whose branches have landed as merged. Cards waiting on them start on the next scheduler tick. */
+        post: operations["checkMerges"];
         delete?: never;
         options?: never;
         head?: never;
@@ -390,6 +417,25 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["unlockTests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cards/{id}/merged": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Mark a pushed Done card as merged by hand, for a merge the check cannot see or a pull request closed as no longer needed. Cards waiting on it start on the next scheduler tick. */
+        post: operations["markMerged"];
         delete?: never;
         options?: never;
         head?: never;
@@ -652,9 +698,11 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * @description WebSocket. Runs one fixed sign-in command in a PTY as the agent user:
-         *     cmd=claude-login (claude, then /login), claude-setup-token, codex-login
-         *     (codex login --device-auth). Output is never logged or stored.
+         * @description WebSocket. The board's fallback to the command in Backend.sign_in: runs
+         *     that backend's sign-in for its active account in a PTY as the agent
+         *     user: cmd=claude-login (claude auth login) or codex-login (codex login
+         *     --device-auth). One terminal at a time; opening another stops the
+         *     first. Output is never logged or stored.
          */
         get: operations["terminal"];
         put?: never;
@@ -674,6 +722,12 @@ export interface components {
         };
         Ok: {
             ok: boolean;
+        };
+        MergeCheck: {
+            /** @description keys of cards this check found merged */
+            merged: string[];
+            /** @description keys of cards still pushed and not merged */
+            waiting: string[];
         };
         Health: {
             ok: boolean;
@@ -893,7 +947,7 @@ export interface components {
             model: string;
             attempt: number;
             /** @enum {string} */
-            status: "running" | "succeeded" | "failed" | "cancelled" | "stalled";
+            status: "running" | "succeeded" | "failed" | "cancelled" | "stalled" | "rate_limited";
             exit_code: number | null;
             error: string;
             num_turns: number;
@@ -903,6 +957,31 @@ export interface components {
             ended_at: number | null;
             cost_estimate_usd: number;
             session_id: string;
+            /**
+             * Format: int64
+             * @description Prompt tokens sent as new input, summed over turns
+             */
+            input_tokens: number;
+            /**
+             * Format: int64
+             * @description Prompt tokens written to the prompt cache
+             */
+            cache_write_tokens: number;
+            /**
+             * Format: int64
+             * @description Prompt tokens read from the prompt cache
+             */
+            cache_read_tokens: number;
+            /**
+             * Format: int64
+             * @description Output tokens, thinking included
+             */
+            output_tokens: number;
+            /**
+             * Format: int64
+             * @description Largest single-turn prompt
+             */
+            peak_context_tokens: number;
         };
         AgentEvent: {
             /** @enum {string} */
@@ -914,11 +993,28 @@ export interface components {
             /** Format: int64 */
             reset_at?: number;
             turn?: number;
+            /**
+             * Format: int64
+             * @description Prompt size of the turn this event starts
+             */
+            tokens?: number;
             result?: {
                 ok?: boolean;
                 error?: string;
                 text?: string;
                 cost_usd?: number;
+                usage?: {
+                    /** Format: int64 */
+                    input_tokens?: number;
+                    /** Format: int64 */
+                    cache_write_tokens?: number;
+                    /** Format: int64 */
+                    cache_read_tokens?: number;
+                    /** Format: int64 */
+                    output_tokens?: number;
+                    /** Format: int64 */
+                    peak_context_tokens?: number;
+                };
                 num_turns?: number;
                 exit_code?: number;
                 cancelled?: boolean;
@@ -999,6 +1095,15 @@ export interface components {
         };
         Backend: {
             name: string;
+            /** @description Active account: a name from Settings.accounts, or default (the CLI's own folder). */
+            account: string;
+            /** @description The vendor's sign-in for the active account, for the user to run in their own terminal. Absent for backends with nothing to sign in to. */
+            sign_in?: {
+                /** @description The /api/terminal cmd value for the same sign-in. */
+                key: string;
+                /** @description Shell command: docker compose exec as the agent user in the container, plain on the host. */
+                command: string;
+            };
             /** @enum {string} */
             state: "ready" | "busy" | "rate_limited" | "signed_out" | "not_installed" | "disabled";
             /** @description False when the user turned this backend off; no run starts on it. */
@@ -1018,6 +1123,10 @@ export interface components {
         };
         Settings: {
             port: number;
+            /** @description backend -> named sign-ins besides the CLI's own (default) one, and the active one. Each lives in its own config folder (~/.claude-<name>, ~/.codex-<name>); the factory only points the CLI at it. */
+            accounts: {
+                [key: string]: components["schemas"]["BackendAccounts"];
+            };
             /** @description Model tiers roles name; models and efforts are keyed by these. */
             tiers: string[];
             /** @description backend -> effort values its CLI accepts. Backends missing here accept any value. */
@@ -1074,6 +1183,16 @@ export interface components {
             stall_minutes?: number;
             /** @description Replaces the list of turned-off backends. Roles set to one fall back to an enabled backend; runs already going finish. */
             disabled_backends?: string[];
+            /** @description Replaces the accounts of each backend present. Switching the active account re-checks sign-in; runs already going keep their account. */
+            accounts?: {
+                [key: string]: components["schemas"]["BackendAccounts"];
+            };
+        };
+        BackendAccounts: {
+            /** @description Named accounts; default is reserved. */
+            names: string[];
+            /** @description A name from names, or default. */
+            active: string;
         };
         Setup: {
             project: components["schemas"]["Project"];
@@ -1127,6 +1246,18 @@ export interface components {
             backend: string;
             runs: number;
             cost_usd: number;
+            /**
+             * Format: int64
+             * @description Every turn's prompt, summed: new input, cache writes and cache reads
+             */
+            prompt_tokens: number;
+            /** Format: int64 */
+            output_tokens: number;
+            /**
+             * Format: int64
+             * @description Mean of each run's largest prompt, over runs that reported tokens
+             */
+            avg_peak_context: number;
         };
         Metrics: {
             weeks: components["schemas"]["WeeklyMetric"][];
@@ -1158,11 +1289,12 @@ export interface components {
          *     data by type: hello {backends: Backend[], version}; card.updated Card;
          *     card.deleted {id}; run.event RunEventLive; run.updated Run;
          *     backend.status Backend[]; gate.updated Gate; project.updated Project;
+         *     project.deleted {id};
          *     idea.updated IdeaUpdate; thread.message ThreadMessage; artifact.created Artifact.
          */
         StreamEvent: {
             /** @enum {string} */
-            type: "hello" | "card.updated" | "card.deleted" | "run.event" | "run.updated" | "backend.status" | "gate.updated" | "project.updated" | "idea.updated" | "thread.message" | "artifact.created";
+            type: "hello" | "card.updated" | "card.deleted" | "run.event" | "run.updated" | "backend.status" | "gate.updated" | "project.updated" | "project.deleted" | "idea.updated" | "thread.message" | "artifact.created";
             /** Format: int64 */
             project_id?: number;
             data: unknown;
@@ -1296,6 +1428,31 @@ export interface operations {
             404: components["responses"]["Error"];
         };
     };
+    deleteProject: {
+        parameters: {
+            query?: {
+                force?: "1";
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
     patchProject: {
         parameters: {
             query?: never;
@@ -1427,6 +1584,8 @@ export interface operations {
                     "application/json": components["schemas"]["Ok"];
                 };
             };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
         };
     };
     rerunOnboarding: {
@@ -1449,6 +1608,8 @@ export interface operations {
                     "application/json": components["schemas"]["Ok"];
                 };
             };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
         };
     };
     runLibrarian: {
@@ -1471,6 +1632,29 @@ export interface operations {
                     "application/json": components["schemas"]["Card"];
                 };
             };
+        };
+    };
+    checkMerges: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description what the check found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MergeCheck"];
+                };
+            };
+            404: components["responses"]["Error"];
         };
     };
     listCards: {
@@ -1885,6 +2069,30 @@ export interface operations {
             400: components["responses"]["Error"];
         };
     };
+    markMerged: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ok"];
+                };
+            };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
     getArtifact: {
         parameters: {
             query?: never;
@@ -2237,7 +2445,7 @@ export interface operations {
     terminal: {
         parameters: {
             query: {
-                cmd: "claude-login" | "claude-setup-token" | "codex-login";
+                cmd: "claude-login" | "codex-login";
             };
             header?: never;
             path?: never;
