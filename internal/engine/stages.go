@@ -289,6 +289,8 @@ func (e *Engine) stagePlanning(ctx context.Context, cardID, gen int64) error {
 	sections := []section{e.threadSection(ctx, cardID), e.repoSummary(ctx, se.wt), e.memorySection(se.wt, cardText(se.card))}
 	if prev, err := e.Store.LatestArtifact(ctx, cardID, "plan"); err == nil {
 		sections = append(sections, section{Title: "Previous plan (rejected or being revised)", Body: string(prev.Blob), Data: true})
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
 	}
 	sections = append(sections, hintSection(se.card))
 	if se.card.Kind == store.KindInitializer {
@@ -328,6 +330,16 @@ func (e *Engine) stagePlanning(ctx context.Context, cardID, gen int64) error {
 	se.card.RiskTier = tier
 	if testAuthorOn(se.cfg, se.card) {
 		if err := e.runTestAuthor(ctx, se, gen, md); err != nil {
+			return err
+		}
+	} else {
+		// Record the skip so later stages can tell "no contract tests" from
+		// a lost or unreadable record (lockedTests).
+		b, err := json.Marshal(contractTests{Mode: se.cfg.Roles.TestAuthor.Mode, Skipped: true, Files: map[string]string{}})
+		if err != nil {
+			return err
+		}
+		if _, err := e.saveArtifact(ctx, cardID, res.RunID, "contract_tests", "contract-tests.json (test author skipped)", b, ""); err != nil {
 			return err
 		}
 	}
@@ -504,7 +516,11 @@ func (e *Engine) guardChecks(ctx context.Context, se *stageEnv) error {
 			return fmt.Errorf("changed protected paths without permission: %s", strings.Join(v, ", "))
 		}
 	}
-	for f, h := range e.lockedTests(ctx, se.card.ID) {
+	locked, err := e.lockedTests(ctx, se.card.ID)
+	if err != nil {
+		return err
+	}
+	for f, h := range locked {
 		b, err := sandbox.ReadFile(se.wt, filepath.Join(se.wt, f))
 		if err != nil || sha(b) != h {
 			return fmt.Errorf("locked contract test changed or removed: %s. Only a human can unlock it", f)
@@ -520,21 +536,32 @@ func (e *Engine) changedFiles(ctx context.Context, se *stageEnv) ([]string, erro
 	return gitx.ChangedFiles(ctx, e.Runner, se.wt, se.base(), "HEAD")
 }
 
-func (e *Engine) planSection(ctx context.Context, cardID int64) section {
-	if a, err := e.Store.LatestArtifact(ctx, cardID, "plan"); err == nil {
-		return section{Title: "Plan (plan.md)", Body: string(a.Blob), Data: true}
+// planSection is the approved plan. Every card that builds was planned, so a
+// missing plan is an error, not an empty section.
+func (e *Engine) planSection(ctx context.Context, cardID int64) (section, error) {
+	a, err := e.Store.LatestArtifact(ctx, cardID, "plan")
+	if err != nil {
+		return section{}, fmt.Errorf("plan: %w", err)
 	}
-	return section{}
+	return section{Title: "Plan (plan.md)", Body: string(a.Blob), Data: true}, nil
 }
 
-func (e *Engine) lastReviewSection(ctx context.Context, cardID int64) section {
+// lastReviewSection is the latest failed review's findings, or an empty
+// section before the first review or after a passing one.
+func (e *Engine) lastReviewSection(ctx context.Context, cardID int64) (section, error) {
 	a, err := e.Store.LatestArtifact(ctx, cardID, "review")
+	if errors.Is(err, store.ErrNotFound) {
+		return section{}, nil
+	}
 	if err != nil {
-		return section{}
+		return section{}, fmt.Errorf("review: %w", err)
 	}
 	var r reviewOut
-	if json.Unmarshal(a.Blob, &r) != nil || r.Passed() {
-		return section{}
+	if err := json.Unmarshal(a.Blob, &r); err != nil {
+		return section{}, fmt.Errorf("review record: %w", err)
+	}
+	if r.Passed() {
+		return section{}, nil
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n\n", r.Summary)
@@ -546,7 +573,7 @@ func (e *Engine) lastReviewSection(ctx context.Context, cardID int64) section {
 			fmt.Fprintf(&b, "- %s is %s: %s\n", a.AC, a.Status, a.Evidence)
 		}
 	}
-	return section{Title: "Review findings to address", Body: b.String(), Data: true}
+	return section{Title: "Review findings to address", Body: b.String(), Data: true}, nil
 }
 
 func (e *Engine) stageBuilding(ctx context.Context, cardID, gen int64) error {
@@ -563,15 +590,29 @@ func (e *Engine) stageBuilding(ctx context.Context, cardID, gen int64) error {
 	if out, err := e.WS.RunHook(ctx, se.wt, "before_run", se.cfg.Hooks.BeforeRun, time.Minute); err != nil {
 		return fmt.Errorf("%v: %s", err, ci.Tail(out, 2000))
 	}
-	sections := []section{e.planSection(ctx, cardID), e.lastReviewSection(ctx, cardID), e.threadSection(ctx, cardID),
+	plan, err := e.planSection(ctx, cardID)
+	if err != nil {
+		return err
+	}
+	review, err := e.lastReviewSection(ctx, cardID)
+	if err != nil {
+		return err
+	}
+	locked, err := e.lockedTestsSection(ctx, cardID)
+	if err != nil {
+		return e.guardStop(ctx, cardID, gen, board.Building, err)
+	}
+	sections := []section{plan, review, e.threadSection(ctx, cardID),
 		e.memorySection(se.wt, cardText(se.card)), hintSection(se.card)}
 	if se.card.Kind == store.KindInitializer {
 		sections = append(sections, initializerSection())
 		if a, err := e.Store.LatestArtifact(ctx, cardID, "project_md"); err == nil {
 			sections = append(sections, section{Title: "Draft project.md", Body: string(a.Blob), Data: true})
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
 		}
 	}
-	sections = append(sections, e.lockedTestsSection(ctx, cardID))
+	sections = append(sections, locked)
 	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleImplementer, Dir: se.wt,
 		Prompt: "Implement the card following the plan. Commit your work on the current branch.", Sections: sections})
 	if err != nil {
@@ -635,12 +676,20 @@ func (e *Engine) ciAndFix(ctx context.Context, se *stageEnv, gen int64, fast boo
 		e.Store.RecordSignature(ctx, se.proj.ID, se.card.ID, 0, sig, sample)
 		notes, _ := e.Store.ListCardNotes(ctx, se.card.ID)
 		diff, _ := e.diffText(ctx, se)
+		plan, err := e.planSection(ctx, se.card.ID)
+		if err != nil {
+			return err
+		}
+		locked, err := e.lockedTestsSection(ctx, se.card.ID)
+		if err != nil {
+			return e.guardStop(ctx, se.card.ID, gen, col, err)
+		}
 		sections := []section{
 			{Title: "CI failure (trimmed)", Body: "```text\n" + res.TrimmedLog(8000) + "\n```"},
-			e.planSection(ctx, se.card.ID),
+			plan,
 			{Title: "Diff vs base (trimmed)", Body: "```diff\n" + ci.Tail(diff, 20000) + "\n```"},
 			{Title: "Implementer's notes for you", Body: strings.Join(notes, "\n\n"), Data: true},
-			e.lockedTestsSection(ctx, se.card.ID),
+			locked,
 		}
 		if len(tries) > 0 {
 			sections = append(sections, section{Title: "Earlier fix attempts", Body: strings.Join(tries, "\n")})
@@ -727,10 +776,14 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 			allow = append(allow, c)
 		}
 	}
+	plan, err := e.planSection(ctx, cardID)
+	if err != nil {
+		return err
+	}
 	// Reviewer independence: card, AC, plan, diff and CI summary only.
 	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleReviewer, Dir: se.wt, BashAllow: allow,
 		Prompt: "Review this change against the card and its acceptance criteria. Be skeptical; you did not write it.",
-		Sections: []section{e.planSection(ctx, cardID), {Title: "Diff vs base", Body: "```diff\n" + ci.Tail(diff, 60000) + "\n```", Data: true},
+		Sections: []section{plan, {Title: "Diff vs base", Body: "```diff\n" + ci.Tail(diff, 60000) + "\n```", Data: true},
 			{Title: "CI summary", Body: "```text\n" + ciSummary + "\n```"}, e.memorySection(se.wt, cardText(se.card))}})
 	if err != nil {
 		return err
@@ -794,9 +847,13 @@ func (e *Engine) rebase(ctx context.Context, se *stageEnv, gen int64) error {
 		return nil
 	}
 	e.Runner.Git(ctx, se.wt, "rebase", "--abort")
-	_, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleImplementer, Dir: se.wt,
+	plan, err := e.planSection(ctx, se.card.ID)
+	if err != nil {
+		return err
+	}
+	_, err = e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleImplementer, Dir: se.wt,
 		Prompt:   fmt.Sprintf("Rebase this branch onto %s with `git rebase %s`, resolve every conflict keeping both sides' intent, and finish the rebase. Do not push.", base, base),
-		Sections: []section{e.planSection(ctx, se.card.ID)}})
+		Sections: []section{plan}})
 	if err != nil {
 		return err
 	}
@@ -1074,32 +1131,43 @@ type contractTests struct {
 	Mode     string            `json:"mode"` // visible | holdout
 	Files    map[string]string `json:"files"`
 	Unlocked bool              `json:"unlocked,omitempty"`
+	Skipped  bool              `json:"skipped,omitempty"` // the Test Author did not run for this card
 }
 
-// lockedTests returns the locked test files and hashes (none in holdout mode).
-func (e *Engine) lockedTests(ctx context.Context, cardID int64) map[string]string {
+// lockedTests returns the contract-test files and hashes the Implementer and
+// Fixer must not change: none when the Test Author was skipped, ran in
+// holdout mode, or a human unlocked the tests. Planning always records the
+// outcome, so a missing, unreadable or corrupt record is an error and the
+// lock never silently disappears.
+func (e *Engine) lockedTests(ctx context.Context, cardID int64) (map[string]string, error) {
 	a, err := e.Store.LatestArtifact(ctx, cardID, "contract_tests")
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, errors.New("this card has no contract-test record (it was planned before the factory kept one); move it to To do and back to Ready to re-plan it")
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("contract-test record: %w", err)
 	}
 	var ct contractTests
-	if json.Unmarshal(a.Blob, &ct) != nil || ct.Mode == "holdout" {
-		return nil
+	if err := json.Unmarshal(a.Blob, &ct); err != nil {
+		return nil, fmt.Errorf("contract-test record: %w", err)
 	}
-	return ct.Files
+	if ct.Skipped || ct.Unlocked || ct.Mode == "holdout" {
+		return nil, nil
+	}
+	return ct.Files, nil
 }
 
 // lockedTestsSection lists contract tests agents must not change.
-func (e *Engine) lockedTestsSection(ctx context.Context, cardID int64) section {
-	files := e.lockedTests(ctx, cardID)
-	if len(files) == 0 {
-		return section{}
+func (e *Engine) lockedTestsSection(ctx context.Context, cardID int64) (section, error) {
+	files, err := e.lockedTests(ctx, cardID)
+	if err != nil || len(files) == 0 {
+		return section{}, err
 	}
 	var b strings.Builder
 	for _, f := range slices.Sorted(maps.Keys(files)) {
 		b.WriteString("- " + f + "\n")
 	}
-	return section{Title: "Locked contract tests (do not edit; changing one fails the run)", Body: b.String()}
+	return section{Title: "Locked contract tests (do not edit; changing one fails the run)", Body: b.String()}, nil
 }
 
 func previewKey(purpose string, cardID int64) string { return fmt.Sprintf("%s:%d", purpose, cardID) }

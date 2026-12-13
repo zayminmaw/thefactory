@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -230,8 +231,10 @@ func (e *Engine) RetryCard(ctx context.Context, id int64) error {
 	if c.RunState == "running" {
 		return invalid("card is running")
 	}
-	if g, err := e.Store.OpenGateForCard(ctx, id); err == nil && g != nil {
+	if g, err := e.Store.OpenGateForCard(ctx, id); err == nil {
 		return invalid("card waits on gate %d; answer it instead", g.ID)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
 	}
 	c.StageAttempt = 0
 	e.Store.UpdateCard(ctx, c)
@@ -242,12 +245,18 @@ func (e *Engine) RetryCard(ctx context.Context, id int64) error {
 // UnlockTests removes the lock on a card's contract tests.
 func (e *Engine) UnlockTests(ctx context.Context, id int64) error {
 	a, err := e.Store.LatestArtifact(ctx, id, "contract_tests")
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		return invalid("card has no locked contract tests")
+	}
+	if err != nil {
+		return err
 	}
 	var ct contractTests
 	if err := json.Unmarshal(a.Blob, &ct); err != nil {
 		return fmt.Errorf("contract tests record: %w", err)
+	}
+	if ct.Skipped {
+		return invalid("card has no locked contract tests")
 	}
 	ct.Files, ct.Unlocked = map[string]string{}, true
 	b, err := json.Marshal(ct)

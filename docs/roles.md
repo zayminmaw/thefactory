@@ -24,7 +24,7 @@ Each role is a **blueprint**: fixed steps around one agent step. Each agent step
 ## Rules that keep roles honest
 
 - **Reviewer independence.** A new session with only the files listed above. The default sets the Reviewer to the other backend (Codex reviews Claude's code and vice versa) when both are signed in.
-- **Locked contract tests.** After the Test Author commits, the factory records the hash of each test file. If the Implementer or Fixer changes one, the run fails. Only the human can unlock a test.
+- **Locked contract tests.** After the Test Author commits, the factory records the hash of each test file. If the Implementer or Fixer changes one, the run fails. Only the human can unlock a test. Planning always writes this contract-test record, including when the Test Author is skipped or runs in holdout mode. If the record is missing or unreadable, the card stops in Needs you instead of building without the lock.
 - **Optional holdout mode.** As at StrongDM, E2E tests can stay outside the worktree and run only in Verifying, so the Implementer cannot write code that targets them.
 - **No questions mid-run.** Agent steps run non-interactively. Claude runs with `--permission-prompts none`, which removes `AskUserQuestion`. A role that needs input writes `questions.json`; the factory posts it to the card thread and moves the card to Needs you.
 - **Structured outputs.** Spec Checker, Planner and Reviewer return JSON. Claude Code supports `--json-schema` with `--output-format json`; Codex supports `codex exec --output-schema <file>`. Invalid JSON counts as a failed run.

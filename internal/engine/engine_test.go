@@ -398,3 +398,46 @@ func TestEditPlanReportsSaveFailure(t *testing.T) {
 		t.Fatalf("EditPlan: %v", err)
 	}
 }
+
+// The contract-test lock fails closed: a missing or corrupt record is an
+// error, never "no locked tests".
+func TestLockedTestsFailsClosed(t *testing.T) {
+	h := newHarness(t, nil)
+	p := h.project()
+	mk := func() int64 {
+		c := &store.Card{ProjectID: p.ID, Title: "x", Type: "feature"}
+		if err := h.e.CreateCard(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		return c.ID
+	}
+	save := func(id int64, blob string) {
+		if _, err := h.e.saveArtifact(h.ctx, id, 0, "contract_tests", "contract-tests.json", []byte(blob), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	missing := mk()
+	if _, err := h.e.lockedTests(h.ctx, missing); err == nil {
+		t.Error("missing record: want error")
+	}
+	corrupt := mk()
+	save(corrupt, "{not json")
+	if _, err := h.e.lockedTests(h.ctx, corrupt); err == nil {
+		t.Error("corrupt record: want error")
+	}
+	skipped := mk()
+	save(skipped, `{"mode":"visible","files":{},"skipped":true}`)
+	if files, err := h.e.lockedTests(h.ctx, skipped); err != nil || len(files) != 0 {
+		t.Errorf("skipped: files=%v err=%v", files, err)
+	}
+	visible := mk()
+	save(visible, `{"mode":"visible","files":{"e2e/a.test.js":"abc"}}`)
+	if files, err := h.e.lockedTests(h.ctx, visible); err != nil || files["e2e/a.test.js"] != "abc" {
+		t.Errorf("visible: files=%v err=%v", files, err)
+	}
+	holdout := mk()
+	save(holdout, `{"mode":"holdout","files":{"e2e/a.test.js":"abc"}}`)
+	if files, err := h.e.lockedTests(h.ctx, holdout); err != nil || len(files) != 0 {
+		t.Errorf("holdout: files=%v err=%v", files, err)
+	}
+}
