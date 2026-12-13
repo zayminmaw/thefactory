@@ -3,6 +3,7 @@ package bus
 
 import (
 	"encoding/json"
+	"log/slog"
 	"sync"
 )
 
@@ -21,7 +22,9 @@ type Bus struct {
 func New() *Bus { return &Bus{subs: map[chan []byte]struct{}{}} }
 
 // Subscribe returns a channel of JSON-encoded events and a cancel func.
-// Slow subscribers drop events rather than block publishers.
+// A subscriber that falls behind is disconnected (its channel is closed)
+// instead of blocking publishers or silently missing events: the board's
+// EventSource reconnects and refetches everything (web/src/live/stream.ts).
 func (b *Bus) Subscribe() (<-chan []byte, func()) {
 	ch := make(chan []byte, 256)
 	b.mu.Lock()
@@ -46,6 +49,7 @@ func (b *Bus) Publish(e Event) {
 	}
 	msg, err := json.Marshal(e)
 	if err != nil {
+		slog.Error("bus: event not sent", "type", e.Type, "err", err)
 		return
 	}
 	b.mu.Lock()
@@ -54,6 +58,8 @@ func (b *Bus) Publish(e Event) {
 		select {
 		case ch <- msg:
 		default:
+			delete(b.subs, ch)
+			close(ch)
 		}
 	}
 }

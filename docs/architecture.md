@@ -36,7 +36,7 @@ Types are shared by generating a TypeScript client from an OpenAPI spec. Suggest
 
 ## Components
 
-- **Board API**: REST for cards and projects, plus a live stream (SSE or WebSocket) for run logs and card moves.
+- **Board API**: REST for cards and projects, plus a live stream (SSE or WebSocket) for run logs and card moves. A browser that falls behind the stream is disconnected rather than silently missing events; it reconnects and refetches everything.
 - **Scheduler**: a loop that finds dispatchable cards (column, dependencies, free slots) and starts the right blueprint.
 - **Blueprint runner**: runs a role's fixed steps and its agent step in order (see Agent roles).
 - **Agent adapters**: one per CLI (Claude Code, Codex). Each builds the command line, parses the event stream and maps exit codes and errors.
