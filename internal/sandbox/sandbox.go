@@ -31,8 +31,10 @@ type Runner struct {
 func (r *Runner) Sandboxed() bool { return r != nil && r.AgentUser != "" }
 
 // Command builds an exec.Cmd for name/args in dir. The child gets its own
-// process group so Stop can signal the whole tree.
-func (r *Runner) Command(ctx context.Context, dir string, env []string, name string, args ...string) *exec.Cmd {
+// process group so Stop can signal the whole tree. Command does not watch a
+// context: Run and Git stop the process on cancellation, and other callers
+// must call Stop themselves.
+func (r *Runner) Command(dir string, env []string, name string, args ...string) *exec.Cmd {
 	full := append(baseEnv(r), r.Env...)
 	full = append(full, env...)
 	var cmd *exec.Cmd
@@ -51,7 +53,6 @@ func (r *Runner) Command(ctx context.Context, dir string, env []string, name str
 	}
 	cmd.Dir = dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	_ = ctx // cancellation is handled by Stop so we can send SIGINT first
 	return cmd
 }
 
@@ -75,6 +76,11 @@ func (r *Runner) Stop(cmd *exec.Cmd, done <-chan struct{}, grace time.Duration) 
 		return
 	}
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGKILL} {
+		select {
+		case <-done:
+			return
+		default:
+		}
 		r.signal(cmd, sig)
 		select {
 		case <-done:
@@ -135,7 +141,7 @@ func (t *TailBuffer) String() string {
 // Run executes a command to completion with a timeout, returning combined
 // output. On timeout the process group is stopped.
 func (r *Runner) Run(ctx context.Context, dir string, env []string, timeout time.Duration, stdin []byte, name string, args ...string) (string, int, error) {
-	cmd := r.Command(ctx, dir, env, name, args...)
+	cmd := r.Command(dir, env, name, args...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -145,25 +151,9 @@ func (r *Runner) Run(ctx context.Context, dir string, env []string, timeout time
 	if err := cmd.Start(); err != nil {
 		return "", -1, err
 	}
-	done := make(chan struct{})
-	var werr error
-	go func() { werr = cmd.Wait(); close(done) }()
-	var timer <-chan time.Time
-	if timeout > 0 {
-		t := time.NewTimer(timeout)
-		defer t.Stop()
-		timer = t.C
-	}
-	select {
-	case <-done:
-	case <-ctx.Done():
-		r.Stop(cmd, done, 5*time.Second)
-		<-done
-		return out.String(), -1, ctx.Err()
-	case <-timer:
-		r.Stop(cmd, done, 5*time.Second)
-		<-done
-		return out.String(), -1, fmt.Errorf("timed out after %s", timeout)
+	werr, stopErr := r.waitOrStop(ctx, cmd, timeout)
+	if stopErr != nil {
+		return out.String(), -1, stopErr
 	}
 	code := 0
 	if cmd.ProcessState != nil {
@@ -190,15 +180,50 @@ func (r *Runner) Git(ctx context.Context, dir string, args ...string) (string, e
 	return strings.TrimSpace(out), err
 }
 
-// GitRaw is Git without trimming.
+// GitRaw is Git without trimming. Cancelling ctx stops git like Run does.
 func (r *Runner) GitRaw(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := r.Command(ctx, dir, nil, "git", args...)
+	cmd := r.Command(dir, nil, "git", args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	err := cmd.Start()
+	if err == nil {
+		var stopErr error
+		if err, stopErr = r.waitOrStop(ctx, cmd, 0); stopErr != nil {
+			err = stopErr
+		}
+	}
+	if err != nil {
 		return stdout.String(), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.String(), nil
+}
+
+// stopGrace is how long Run and Git wait after each signal when stopping.
+const stopGrace = 5 * time.Second
+
+// waitOrStop waits for a started cmd. If ctx ends or timeout (when > 0)
+// passes first, it stops the process group and returns the reason as
+// stopErr; otherwise waitErr is cmd.Wait's result.
+func (r *Runner) waitOrStop(ctx context.Context, cmd *exec.Cmd, timeout time.Duration) (waitErr, stopErr error) {
+	done := make(chan struct{})
+	go func() { waitErr = cmd.Wait(); close(done) }()
+	var timer <-chan time.Time
+	if timeout > 0 {
+		t := time.NewTimer(timeout)
+		defer t.Stop()
+		timer = t.C
+	}
+	select {
+	case <-done:
+		return waitErr, nil
+	case <-ctx.Done():
+		stopErr = ctx.Err()
+	case <-timer:
+		stopErr = fmt.Errorf("timed out after %s", timeout)
+	}
+	r.Stop(cmd, done, stopGrace)
+	<-done
+	return waitErr, stopErr
 }
 
 // WriteFile writes data at path as the agent user, creating parent dirs.

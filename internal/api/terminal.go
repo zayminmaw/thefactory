@@ -7,12 +7,17 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/creack/pty"
 
 	"thefactory/internal/sandbox"
 )
+
+// TerminalGrace is how long teardown waits after each signal before
+// escalating. A variable so tests can shorten it.
+var TerminalGrace = 5 * time.Second
 
 // Terminal runs one of a fixed set of vendor sign-in commands in a PTY as
 // the agent user and bridges it to xterm.js over a WebSocket. The factory
@@ -59,7 +64,7 @@ func (t *Terminal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	cmd := t.Runner.Command(ctx, os.TempDir(), []string{"TERM=xterm-256color", "COLORTERM=truecolor"}, argv[0], argv[1:]...)
+	cmd := t.Runner.Command(os.TempDir(), []string{"TERM=xterm-256color", "COLORTERM=truecolor"}, argv[0], argv[1:]...)
 	cmd.SysProcAttr = nil // pty.Start sets up the session itself
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 100, Rows: 30})
 	if err != nil {
@@ -69,7 +74,6 @@ func (t *Terminal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	slog.Info("terminal opened", "cmd", r.URL.Query().Get("cmd")) // never the output
-	done := make(chan struct{})
 	go func() {
 		buf := make([]byte, 4096)
 		for {
@@ -83,7 +87,6 @@ func (t *Terminal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		close(done)
 		cancel()
 	}()
 	go func() {
@@ -108,14 +111,10 @@ func (t *Terminal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	<-ctx.Done()
-	if cmd.Process != nil {
-		cmd.Process.Signal(os.Interrupt)
-	}
+	// The CLI may still be running (the socket closed first): stop its
+	// process group with the same SIGINT, SIGTERM, SIGKILL escalation as runs.
 	waitDone := make(chan struct{})
 	go func() { cmd.Wait(); close(waitDone) }()
-	select {
-	case <-waitDone:
-	case <-done:
-	}
+	t.Runner.Stop(cmd, waitDone, TerminalGrace)
 	c.Close(websocket.StatusNormalClosure, "exited")
 }

@@ -50,6 +50,6 @@ Each column has an **auto/manual switch** (as in Mastra Factory). In manual mode
 ## Rules the scheduler enforces
 
 - A card in Ready is dispatched only when all `blocked_by` cards are Done.
-- One active run per card. Moving a card by hand cancels its run (SIGINT, then SIGTERM after a grace period).
+- One active run per card. Moving a card by hand cancels its run (SIGINT, then SIGTERM after a grace period, then SIGKILL). The stage's git and shell commands are stopped the same way.
 - A run that emits no events for 10 minutes is marked stalled, stopped, and retried once with backoff, then sent to Needs you.
 - Every move is an event in SQLite, so the board can be replayed and audited.

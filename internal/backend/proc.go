@@ -23,7 +23,7 @@ type lineParser interface {
 // runProcess starts the CLI through the sandbox, streams parsed events and
 // enforces the turn limit. Cancelling ctx sends SIGINT, then SIGTERM.
 func runProcess(ctx context.Context, rn *sandbox.Runner, dir string, env []string, stdin []byte, maxTurns int, p lineParser, name string, args ...string) (<-chan Event, error) {
-	cmd := rn.Command(ctx, dir, env, name, args...)
+	cmd := rn.Command(dir, env, name, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err

@@ -70,7 +70,7 @@ func (m *Manager) Start(ctx context.Context, key, dir, startCmd, readyURL string
 	}
 	sub := func(s string) string { return strings.ReplaceAll(s, "{port}", fmt.Sprint(port)) }
 	env = append(env, fmt.Sprintf("PORT=%d", port), "HOST=0.0.0.0", "BROWSER=none")
-	cmd := m.Runner.Command(context.Background(), dir, env, "sh", "-c", sub(startCmd))
+	cmd := m.Runner.Command(dir, env, "sh", "-c", sub(startCmd))
 	lb := &sandbox.TailBuffer{Max: 128 * 1024}
 	cmd.Stdout, cmd.Stderr = lb, lb
 	if err := cmd.Start(); err != nil {

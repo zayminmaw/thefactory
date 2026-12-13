@@ -3,7 +3,7 @@
 ## First run (once per machine)
 
 1. `docker compose up -d`, then open `http://localhost:7777` (the port is a setting).
-2. **Sign in to agents.** The Setup page opens a terminal in the container (xterm.js over a local WebSocket) and runs the vendor's own command: `claude` (then `/login`) or `claude setup-token`, and `codex login --device-auth`. The user completes sign-in in their browser. Credentials stay in the CLIs' own folders on named volumes. An API key in `.env` is the alternative. The same steps work from a shell: `docker compose exec factory claude`.
+2. **Sign in to agents.** The Setup page opens a terminal in the container (xterm.js over a local WebSocket) and runs the vendor's own command: `claude` (then `/login`) or `claude setup-token`, and `codex login --device-auth`. The user completes sign-in in their browser. Credentials stay in the CLIs' own folders on named volumes. An API key in `.env` is the alternative. The same steps work from a shell: `docker compose exec factory claude`. Closing the terminal stops the command (SIGINT, then SIGTERM, then SIGKILL), which frees the terminal for the next sign-in.
 3. **Check.** The factory runs a tiny prompt on each backend, records the version and model list, and shows each as ready.
 4. **Push access.** An SSH deploy key with write access to the repo, mounted into a volume readable only by the Git service's OS user. Plain git push uses it; v1 needs no GitHub token.
 
