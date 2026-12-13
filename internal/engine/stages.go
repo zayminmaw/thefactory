@@ -114,8 +114,13 @@ func cardText(c *store.Card) string {
 	return b.String()
 }
 
-func (e *Engine) threadSection(ctx context.Context, cardID int64) section {
-	msgs, _ := e.Store.ListThread(ctx, cardID)
+// threadSection is the card's questions and answers. A failed read is an
+// error: without it an agent would ask the human the same questions again.
+func (e *Engine) threadSection(ctx context.Context, cardID int64) (section, error) {
+	msgs, err := e.Store.ListThread(ctx, cardID)
+	if err != nil {
+		return section{}, fmt.Errorf("card thread: %w", err)
+	}
 	var b strings.Builder
 	for _, m := range msgs {
 		if m.Kind == "note" && m.Author == "system" {
@@ -123,7 +128,7 @@ func (e *Engine) threadSection(ctx context.Context, cardID int64) section {
 		}
 		fmt.Fprintf(&b, "- [%s, %s] %s\n", m.Author, m.Kind, strings.ReplaceAll(m.Body, "\n", "\n  "))
 	}
-	return section{Title: "Card thread: questions and answers", Body: b.String(), Data: true}
+	return section{Title: "Card thread: questions and answers", Body: b.String(), Data: true}, nil
 }
 
 func (e *Engine) repoSummary(ctx context.Context, dir string) section {
@@ -193,9 +198,13 @@ func (e *Engine) stageSpecCheck(ctx context.Context, cardID, gen int64) error {
 	if se.cfg, err = e.loadProjectConfig(se.proj, repo); err != nil {
 		return err
 	}
+	thread, err := e.threadSection(ctx, cardID)
+	if err != nil {
+		return err
+	}
 	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleSpecChecker, Dir: repo,
 		Prompt:   "Check whether this card is ready to plan and build. Return pass, or the questions a human must answer first.",
-		Sections: []section{e.threadSection(ctx, cardID), e.repoSummary(ctx, repo), e.memorySection(repo, cardText(se.card))}})
+		Sections: []section{thread, e.repoSummary(ctx, repo), e.memorySection(repo, cardText(se.card))}})
 	if err != nil {
 		return err
 	}
@@ -289,7 +298,11 @@ func (e *Engine) stagePlanning(ctx context.Context, cardID, gen int64) error {
 	if err := e.ensureWorktree(ctx, se, gen); err != nil {
 		return err
 	}
-	sections := []section{e.threadSection(ctx, cardID), e.repoSummary(ctx, se.wt), e.memorySection(se.wt, cardText(se.card))}
+	thread, err := e.threadSection(ctx, cardID)
+	if err != nil {
+		return err
+	}
+	sections := []section{thread, e.repoSummary(ctx, se.wt), e.memorySection(se.wt, cardText(se.card))}
 	if prev, err := e.Store.LatestArtifact(ctx, cardID, "plan"); err == nil {
 		sections = append(sections, section{Title: "Previous plan (rejected or being revised)", Body: string(prev.Blob), Data: true})
 	} else if !errors.Is(err, store.ErrNotFound) {
@@ -573,6 +586,28 @@ func (e *Engine) changedFiles(ctx context.Context, se *stageEnv) ([]string, erro
 	return gitx.ChangedFiles(ctx, e.Runner, se.wt, se.base(), "HEAD")
 }
 
+// ciSummary is the log of the card's latest CI run. Review starts only
+// after ciAndFix ends green, and every CI run saves its log, so the newest
+// CI log is the passing one. Other ci_log artifacts (hooks, services,
+// preview) are failures and are skipped.
+func (e *Engine) ciSummary(ctx context.Context, cardID int64) (string, error) {
+	arts, err := e.Store.ListArtifacts(ctx, cardID)
+	if err != nil {
+		return "", err
+	}
+	for _, a := range arts { // newest first
+		if a.Kind != "ci_log" || (a.Name != "CI" && !strings.HasPrefix(a.Name, "CI after fix")) {
+			continue
+		}
+		full, err := e.Store.GetArtifact(ctx, a.ID)
+		if err != nil {
+			return "", err
+		}
+		return full.Name + ": passed.\n" + ci.Tail(string(full.Blob), 1500), nil
+	}
+	return "", errors.New("no CI log for this card, although Review runs only after green CI")
+}
+
 // planSection is the approved plan. Every card that builds was planned, so a
 // missing plan is an error, not an empty section.
 func (e *Engine) planSection(ctx context.Context, cardID int64) (section, error) {
@@ -639,7 +674,11 @@ func (e *Engine) stageBuilding(ctx context.Context, cardID, gen int64) error {
 	if err != nil {
 		return e.guardStop(ctx, cardID, gen, board.Building, err)
 	}
-	sections := []section{plan, review, e.threadSection(ctx, cardID),
+	thread, err := e.threadSection(ctx, cardID)
+	if err != nil {
+		return err
+	}
+	sections := []section{plan, review, thread,
 		e.memorySection(se.wt, cardText(se.card)), hintSection(se.card)}
 	if se.card.Kind == store.KindInitializer {
 		sections = append(sections, initializerSection())
@@ -699,7 +738,10 @@ func (e *Engine) ciAndFix(ctx context.Context, se *stageEnv, gen int64, fast boo
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
-		e.artifact(ctx, se.card.ID, 0, "ci_log", label, []byte(res.Log()), "")
+		// The Reviewer's CI summary reads the latest CI log, so it must be saved.
+		if _, err := e.saveArtifact(ctx, se.card.ID, 0, "ci_log", label, []byte(res.Log()), ""); err != nil {
+			return res, err
+		}
 		for _, f := range res.Flaky {
 			e.Store.RecordFlaky(ctx, se.proj.ID, se.card.ID, "test", f)
 		}
@@ -822,9 +864,9 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 	if err != nil {
 		return err
 	}
-	ciSummary := ""
-	if a, err := e.Store.LatestArtifact(ctx, cardID, "ci_log"); err == nil {
-		ciSummary = a.Name + ": passed.\n" + ci.Tail(string(a.Blob), 1500)
+	ciSummary, err := e.ciSummary(ctx, cardID)
+	if err != nil {
+		return err
 	}
 	var allow []string
 	for _, c := range []string{se.cfg.Commands.Test, se.cfg.Commands.Lint, se.cfg.Commands.Typecheck} {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -232,12 +233,23 @@ func (m *Manager) RunHook(ctx context.Context, wt, name, script string, timeout 
 }
 
 // Merged reports whether the card branch has landed in origin/<default>.
-func (m *Manager) Merged(ctx context.Context, p Project, key string) bool {
+func (m *Manager) Merged(ctx context.Context, p Project, key string) (bool, error) {
 	repo := m.RepoPath(p.Name)
-	sha, err := m.Run.Git(ctx, repo, "rev-parse", "--verify", "-q", "refs/heads/"+Branch(key))
+	ref := "refs/heads/" + Branch(key)
+	// for-each-ref prints nothing, with exit 0, when the branch is gone.
+	sha, err := m.Run.Git(ctx, repo, "for-each-ref", "--format=%(objectname)", "--", ref)
 	if err != nil {
-		return false
+		return false, err
 	}
+	if sha == "" {
+		return false, nil
+	}
+	// merge-base --is-ancestor exits 1 for "not an ancestor"; other codes
+	// are failures.
 	_, err = m.Run.Git(ctx, repo, "merge-base", "--is-ancestor", sha, BaseRef(p))
-	return err == nil
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, nil
+	}
+	return err == nil, err
 }

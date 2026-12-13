@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -241,7 +240,11 @@ func (c *Codex) Status(ctx context.Context) (Status, error) {
 	}
 	st.Installed = true
 	st.Version = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), "codex-cli"))
-	out, code, _ = c.Runner.Run(ctx, "/", nil, 30*time.Second, nil, c.bin(), "login", "status")
+	out, code, serr := c.Runner.Run(ctx, "/", nil, 30*time.Second, nil, c.bin(), "login", "status")
+	if serr != nil {
+		st.Detail = "could not check sign-in: " + serr.Error()
+		return st, nil
+	}
 	st.SignedIn = code == 0 && strings.Contains(strings.ToLower(out), "logged in") && !strings.Contains(strings.ToLower(out), "not logged in")
 	if st.SignedIn {
 		st.Detail = "signed in"
@@ -251,13 +254,6 @@ func (c *Codex) Status(ctx context.Context) (Status, error) {
 	return st, nil
 }
 
-func (c *Codex) Check(ctx context.Context, model string) error { return checkRun(ctx, c, model) }
-
-func tempDir() (string, error) {
-	d, err := os.MkdirTemp("", "factory-check-")
-	if err != nil {
-		return "", err
-	}
-	os.Chmod(d, 0o777)
-	return d, nil
+func (c *Codex) Check(ctx context.Context, model string) error {
+	return checkRun(ctx, c, c.Runner, model)
 }

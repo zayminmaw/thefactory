@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyMove, isBlocked, positionAt, raisableTiers, boardColumn, isSpecPending } from "./moves";
+import { classifyMove, isBlocked, positionAt, raisableTiers, boardColumn, isSpecPending, tierRank } from "./moves";
 
 const card = (column: string, extra: Record<string, unknown> = {}) =>
   ({ column, held_for: "", is_draft: false, ...extra }) as Parameters<typeof classifyMove>[0];
@@ -62,5 +62,13 @@ describe("boardColumn", () => {
     expect(boardColumn({ column: "todo", spec_requested: false })).toBe("todo");
     expect(boardColumn({ column: "needs_you", spec_requested: true })).toBe("needs_you");
     expect(isSpecPending({ column: "ready", spec_requested: true })).toBe(false);
+  });
+});
+
+describe("tierRank", () => {
+  it("ranks an unknown tier highest, so it is never treated as low", () => {
+    expect(tierRank("bogus")).toBe(tierRank("high"));
+    expect(tierRank("")).toBeLessThan(tierRank("low"));
+    expect(raisableTiers("bogus")).toEqual(["high"]);
   });
 });

@@ -105,8 +105,9 @@ export function isBlocked(card: Pick<Card, "blocked_by">, byId: Map<number, Pick
 
 const TIER_RANK: Record<string, number> = { "": 0, low: 1, medium: 2, high: 3 };
 
+/** An unknown tier ranks highest: tiers only rise, so never treat one as low. */
 export function tierRank(t: string): number {
-  return TIER_RANK[t] ?? 0;
+  return TIER_RANK[t] ?? TIER_RANK.high;
 }
 
 /** Tiers a human may pick: the current one or higher (raise-only). */

@@ -266,6 +266,19 @@ func (r *Runner) RemoveAll(ctx context.Context, path string) error {
 	return r.check(r.Run(ctx, "/", nil, 10*time.Minute, nil, "rm", "-rf", path))
 }
 
+// MkdirTemp creates a private (0700) temporary directory owned by the agent
+// user and returns its path. Remove it with RemoveAll.
+func (r *Runner) MkdirTemp(ctx context.Context, prefix string) (string, error) {
+	if !r.Sandboxed() {
+		return os.MkdirTemp("", prefix)
+	}
+	out, code, err := r.Run(ctx, "/", nil, time.Minute, nil, "mktemp", "-d", filepath.Join(os.TempDir(), prefix+"XXXXXXXX"))
+	if err := r.check(out, code, err); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
 func (r *Runner) check(out string, code int, err error) error {
 	if err != nil {
 		return err

@@ -167,6 +167,8 @@ func serve(args []string) error {
 	e.SettingsPath = *settingsPath
 	if _, err := os.Stat(*smoke); err == nil {
 		e.SmokeScript = *smoke
+	} else {
+		slog.Warn("smoke script not found; Verifying runs without the smoke check", "path", *smoke, "err", err)
 	}
 
 	addr := *listen

@@ -262,7 +262,11 @@ func (c *Claude) Status(ctx context.Context) (Status, error) {
 	}
 	st.Installed = true
 	st.Version = strings.TrimSpace(strings.Split(out, "(")[0])
-	out, _, _ = c.Runner.Run(ctx, "/", nil, 30*time.Second, nil, c.bin(), "auth", "status")
+	out, _, serr := c.Runner.Run(ctx, "/", nil, 30*time.Second, nil, c.bin(), "auth", "status")
+	if serr != nil {
+		st.Detail = "could not check sign-in: " + serr.Error()
+		return st, nil
+	}
 	var a struct {
 		LoggedIn   bool   `json:"loggedIn"`
 		AuthMethod string `json:"authMethod"`
@@ -282,17 +286,24 @@ func (c *Claude) Status(ctx context.Context) (Status, error) {
 
 // Check runs a tiny prompt with no tools.
 func (c *Claude) Check(ctx context.Context, model string) error {
-	return checkRun(ctx, c, model)
+	return checkRun(ctx, c, c.Runner, model)
 }
 
-func checkRun(ctx context.Context, b Backend, model string) error {
+func checkRun(ctx context.Context, b Backend, rn *sandbox.Runner, model string) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	schema := json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`)
-	dir, err := tempDir()
+	// An empty working dir the agent user owns (0700): the CLI runs as that
+	// user, and nothing else on the host can write into it.
+	dir, err := rn.MkdirTemp(ctx, "factory-check-")
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if rerr := rn.RemoveAll(context.Background(), dir); rerr != nil && err == nil {
+			err = rerr
+		}
+	}()
 	ch, err := b.Run(ctx, RunSpec{Role: "check", Worktree: dir, Prompt: `Reply with {"ok": true}. Do not use any tools.`, Model: model, Tools: ToolsReadOnly, OutputSchema: schema, MaxTurns: 5})
 	if err != nil {
 		return err

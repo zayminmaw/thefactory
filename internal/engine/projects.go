@@ -479,7 +479,15 @@ func (e *Engine) checkMerged(ctx context.Context) {
 			}
 			projects[c.ProjectID] = p
 		}
-		if p == nil || !e.WS.Merged(ctx, e.wsProject(p), c.Key) {
+		if p == nil {
+			continue
+		}
+		merged, err := e.WS.Merged(ctx, e.wsProject(p), c.Key)
+		if err != nil {
+			e.Log.Error("merged check", "card", c.Key, "err", err)
+			continue
+		}
+		if !merged {
 			continue
 		}
 		unlock := e.lockCard(c.ID)

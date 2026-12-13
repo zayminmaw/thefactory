@@ -84,3 +84,20 @@ func TestStopEscalatesPastSIGINT(t *testing.T) {
 		t.Fatalf("exited after %v, so SIGINT was not ignored and the test proves nothing", el)
 	}
 }
+
+// The check run's working dir must not be world-writable.
+func TestMkdirTempIsPrivate(t *testing.T) {
+	r := &Runner{}
+	d, err := r.MkdirTemp(context.Background(), "factory-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.RemoveAll(context.Background(), d)
+	fi, err := os.Stat(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		t.Fatalf("temp dir mode %v, want no group/other access", perm)
+	}
+}

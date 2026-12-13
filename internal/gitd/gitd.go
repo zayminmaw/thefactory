@@ -116,11 +116,15 @@ func (s *Service) Sync(ctx context.Context, project, upstream string) error {
 		return err
 	}
 	// Point the mirror's HEAD at the upstream default branch when known.
-	if head, err := s.git(ctx, m, "ls-remote", "--symref", "--", upstream, "HEAD"); err == nil {
-		for _, l := range strings.Split(head, "\n") {
-			if strings.HasPrefix(l, "ref: ") {
-				ref := strings.Fields(strings.TrimPrefix(l, "ref: "))[0]
-				s.git(ctx, m, "symbolic-ref", "HEAD", ref)
+	head, err := s.git(ctx, m, "ls-remote", "--symref", "--", upstream, "HEAD")
+	if err != nil {
+		return err
+	}
+	for _, l := range strings.Split(head, "\n") {
+		if strings.HasPrefix(l, "ref: ") {
+			ref := strings.Fields(strings.TrimPrefix(l, "ref: "))[0]
+			if _, err := s.git(ctx, m, "symbolic-ref", "HEAD", ref); err != nil {
+				return err
 			}
 		}
 	}
