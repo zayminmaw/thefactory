@@ -268,6 +268,16 @@ func TestCodexArgsAndFailures(t *testing.T) {
 	if !strings.HasPrefix(a, "exec resume --json") || !strings.Contains(a, `sandbox_mode="workspace-write"`) || r[len(r)-2] != "th-1" || !strings.HasSuffix(r[len(r)-1], "go") {
 		t.Errorf("resume args %s", a)
 	}
+	// Images go in one comma-separated --image value, never right before the
+	// prompt (--image takes several values and would swallow it); a resumed
+	// thread already has them.
+	img := (&Codex{}).Args(RunSpec{Prompt: "go", Worktree: "/w", Tools: ToolsReadOnly, Images: []string{"/w/i/1.png", "/w/i/2.jpg"}}, "", "")
+	if a = strings.Join(img, " "); !strings.Contains(a, "--image /w/i/1.png,/w/i/2.jpg") || img[len(img)-2] == "/w/i/1.png,/w/i/2.jpg" {
+		t.Errorf("image args %s", a)
+	}
+	if a = strings.Join((&Codex{}).Args(RunSpec{Prompt: "go", ResumeSession: "th-1", Images: []string{"/x.png"}}, "", ""), " "); strings.Contains(a, "--image") {
+		t.Errorf("resume args carry images: %s", a)
+	}
 	p := &codexParser{}
 	evs := p.Parse([]byte(`{"type":"turn.failed","error":{"message":"You've hit your usage limit."}}`))
 	if len(evs) != 1 || evs[0].Kind != EvRateLimit {

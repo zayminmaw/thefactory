@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/subtle"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -61,6 +63,15 @@ func (s *Server) Router() http.Handler {
 		r.Get("/projects/{id}/cards", get(func(ctx context.Context, id int64) ([]*store.Card, error) { return st.ListCards(ctx, id) }))
 		r.Post("/projects/{id}/cards", s.createCard)
 		r.Get("/projects/{id}/metrics", get(e.Metrics))
+		r.Get("/projects/{id}/run", get(e.GetRunKit))
+		r.Post("/projects/{id}/run", s.startRunKit)
+		r.Delete("/projects/{id}/run", get(func(ctx context.Context, id int64) (*engine.RunKitView, error) {
+			if err := e.StopRunKit(ctx, id); err != nil {
+				return nil, err
+			}
+			return e.GetRunKit(ctx, id)
+		}))
+		r.Get("/projects/{id}/run/logs", s.runKitLogs)
 
 		r.Get("/cards/{id}", get(st.GetCard))
 		r.Patch("/cards/{id}", s.patchCard)
@@ -80,6 +91,12 @@ func (s *Server) Router() http.Handler {
 
 		r.Get("/artifacts/{id}", s.getArtifact)
 		r.Get("/artifacts/{id}/files/*", s.getArtifactFile)
+
+		r.Post("/projects/{id}/attachments", s.uploadAttachment(false))
+		r.Get("/cards/{id}/attachments", get(st.ListCardAttachments))
+		r.Post("/cards/{id}/attachments", s.uploadAttachment(true))
+		r.Get("/attachments/{id}", s.getAttachment)
+		r.Delete("/attachments/{id}", act(e.DeleteAttachment))
 
 		r.Get("/gates", s.listGates)
 		r.Post("/gates/{id}/approve", s.decide(true))
@@ -465,6 +482,34 @@ func (s *Server) moveCard(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// startRunKit starts the project's app: card_id null runs the default
+// branch, otherwise that card's worktree.
+func (s *Server) startRunKit(w http.ResponseWriter, r *http.Request) {
+	withID(w, r, func(id int64) {
+		var body struct {
+			CardID *int64 `json:"card_id"`
+		}
+		if err := decode(r, &body); err != nil {
+			fail(w, err)
+			return
+		}
+		v, err := s.E.StartRunKit(r.Context(), id, body.CardID)
+		reply(w, http.StatusAccepted, v, err)
+	})
+}
+
+func (s *Server) runKitLogs(w http.ResponseWriter, r *http.Request) {
+	withID(w, r, func(id int64) {
+		svc := r.URL.Query().Get("service")
+		if svc == "" {
+			writeErr(w, http.StatusBadRequest, "service is required")
+			return
+		}
+		v, err := s.E.RunKitLog(r.Context(), id, svc)
+		reply(w, http.StatusOK, v, err)
+	})
+}
+
 func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 	withID(w, r, func(id int64) {
 		var body struct {
@@ -674,15 +719,16 @@ func (s *Server) ideaView(ctx context.Context, is *store.IdeaSession) (map[strin
 
 func (s *Server) ideaTurn(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ProjectID int64  `json:"project_id"`
-		SessionID int64  `json:"session_id"`
-		Message   string `json:"message"`
+		ProjectID int64   `json:"project_id"`
+		SessionID int64   `json:"session_id"`
+		Message   string  `json:"message"`
+		ImageIDs  []int64 `json:"image_ids"`
 	}
 	if err := decode(r, &body); err != nil {
 		fail(w, err)
 		return
 	}
-	is, err := s.E.IdeaTurn(r.Context(), body.ProjectID, body.SessionID, body.Message)
+	is, err := s.E.IdeaTurn(r.Context(), body.ProjectID, body.SessionID, body.Message, body.ImageIDs)
 	if err != nil {
 		fail(w, err)
 		return
@@ -761,4 +807,51 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	http.ServeFile(w, r, filepath.Join(s.StaticDir, "index.html"))
+}
+
+// uploadAttachment stores an image sent as JSON {name, data} with data in
+// base64 (the guard admits only JSON bodies). onCard: {id} is a card;
+// otherwise a project, and the upload waits for an idea chat message.
+func (s *Server) uploadAttachment(onCard bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		withID(w, r, func(id int64) {
+			var body struct {
+				Name string `json:"name"`
+				Data []byte `json:"data"`
+			}
+			// base64 is 4/3 of the bytes; leave room for the name.
+			if err := json.NewDecoder(io.LimitReader(r.Body, engine.MaxAttachmentBytes*4/3+64<<10)).Decode(&body); err != nil {
+				writeErr(w, http.StatusBadRequest, "bad upload: "+err.Error())
+				return
+			}
+			var a *store.Attachment
+			var err error
+			if onCard {
+				a, err = s.E.AddAttachment(r.Context(), 0, id, body.Name, body.Data)
+			} else {
+				a, err = s.E.AddAttachment(r.Context(), id, 0, body.Name, body.Data)
+			}
+			reply(w, http.StatusCreated, a, err)
+		})
+	}
+}
+
+// getAttachment serves an image's bytes. The type was sniffed on upload;
+// nosniff and a locked-down CSP keep the browser from reading it as
+// anything else.
+func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
+	withID(w, r, func(id int64) {
+		a, err := s.E.Store.GetAttachment(r.Context(), id)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		h := w.Header()
+		h.Set("Content-Type", a.Mime)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		h.Set("Cache-Control", "private, max-age=31536000, immutable") // ids are never reused (AUTOINCREMENT), so an id's bytes never change
+		h.Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": a.Name}))
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(a.Blob))
+	})
 }

@@ -10,6 +10,7 @@ import { awaitsMerge } from "../lib/moves";
 import { GATE_LABEL, gateReason } from "../lib/gates";
 import { formatCost, formatTokens } from "../lib/runEvents";
 import { BackendMark, Spinner, StatusDot, TierBadge } from "./Badges";
+import { CardImages } from "./Attachments";
 import { CardEditor } from "./CardEditor";
 import { CiPanel, DiffPanel, PlanPanel, PlaywrightPanel, previewUrl, ReviewPanel, ThreadPanel } from "./Evidence";
 import { IconAlert, IconArrowRight, IconBranch, IconExternal, IconMore, IconX } from "./icons";
@@ -181,6 +182,7 @@ function Overview({ card, allCards, onEdit, onShowRuns }: { card: Card; allCards
           </Button>
         </div>
         {card.description ? <Markdown source={card.description} /> : <p className="text-[13px] text-ink-faint">No description.</p>}
+        <CardImages cardId={card.id} className="mt-3" />
       </section>
 
       <section>

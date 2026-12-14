@@ -153,8 +153,9 @@ var schemaTickets = json.RawMessage(`{
     "type":{"type":"string","enum":["feature","bug","chore","spike"]},
     "priority":{"type":"integer"},
     "acceptance_criteria":{"type":"array","items":{"type":"object","properties":{"given":{"type":"string"},"when":{"type":"string"},"then":{"type":"string"}},"required":["given","when","then"]}},
-    "blocked_by_titles":{"type":"array","items":{"type":"string"}}},
-    "required":["title","description","type","priority","acceptance_criteria","blocked_by_titles"]}}
+    "blocked_by_titles":{"type":"array","items":{"type":"string"}},
+    "image_ids":{"type":"array","items":{"type":"integer"},"description":"Ids of the chat's attached images this card needs (see Attached images in the context pack); [] for none."}},
+    "required":["title","description","type","priority","acceptance_criteria","blocked_by_titles","image_ids"]}}
  },
  "required":["reply","project_md","initializer","cards"]}`)
 
@@ -275,6 +276,8 @@ type TicketCard struct {
 	Priority        int        `json:"priority"`
 	AC              []ticketAC `json:"acceptance_criteria"`
 	BlockedByTitles []string   `json:"blocked_by_titles"`
+	// ImageIDs are the idea chat's images the card should carry.
+	ImageIDs []int64 `json:"image_ids"`
 }
 
 type ticketsOut struct {

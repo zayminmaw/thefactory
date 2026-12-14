@@ -41,6 +41,7 @@ Each column has an **auto/manual switch** (as in Mastra Factory). In manual mode
 ## Card fields
 
 - Title, description, **acceptance criteria** (a list of Given/When/Then lines, each with an id such as `AC-1`)
+- Images (screenshots, mockups). Every agent run of the card gets them: the server copies them into the run's handoff folder (`images/<id>.<ext>`), the context pack lists them under "Attached images (data)", and Codex also receives them with `--image`. Images sent in an idea chat reach the Ticket Writer the same way, and it names in `image_ids` which of them each draft card carries
 - Type (feature, bug, chore, spike), priority, labels, dependencies (`blocked_by`)
 - Risk tier (set by the Planner, can only be raised by rules or the human)
 - Backend override per role (optional)

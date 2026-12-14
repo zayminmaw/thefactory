@@ -133,6 +133,16 @@ export const IconBranch = (p: P) => (
     <path d="M4.5 5v6M11.5 7a4 4 0 0 1-4 4H6" />
   </Svg>
 );
+export const IconPlay = (p: P) => (
+  <Svg {...p}>
+    <path d="M5 3.2v9.6a.5.5 0 0 0 .76.43l7.6-4.8a.5.5 0 0 0 0-.86l-7.6-4.8A.5.5 0 0 0 5 3.2Z" />
+  </Svg>
+);
+export const IconStop = (p: P) => (
+  <Svg {...p}>
+    <rect x="4" y="4" width="8" height="8" rx="1.5" />
+  </Svg>
+);
 export const IconTerminal = (p: P) => (
   <Svg {...p}>
     <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
@@ -161,5 +171,12 @@ export const IconSearch = (p: P) => (
   <Svg {...p}>
     <circle cx="7" cy="7" r="4.25" />
     <path d="m10.2 10.2 3.3 3.3" />
+  </Svg>
+);
+export const IconImage = (p: P) => (
+  <Svg {...p}>
+    <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+    <circle cx="5.75" cy="6" r="1.25" />
+    <path d="m14 10.5-3.5-3.5L4 13.5" />
   </Svg>
 );

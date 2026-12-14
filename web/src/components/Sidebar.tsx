@@ -14,6 +14,7 @@ import {
   IconChart,
   IconFactory,
   IconInbox,
+  IconPlay,
   IconPlus,
   IconSettings,
   IconSpark,
@@ -64,6 +65,9 @@ export function Sidebar({ pid, stream }: { pid?: number; stream: StreamStatus })
             </NavItem>
             <NavItem to={`${base}/ideas`} icon={<IconSpark />}>
               Ideas
+            </NavItem>
+            <NavItem to={`${base}/run`} icon={<IconPlay />}>
+              Run
             </NavItem>
             <NavItem to={`${base}/metrics`} icon={<IconChart />}>
               Metrics

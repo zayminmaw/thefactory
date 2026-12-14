@@ -55,7 +55,10 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={cx(
-        "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-subtle hover:text-ink disabled:opacity-50",
+        "inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-subtle hover:text-ink disabled:opacity-50",
+        // A caller's size-* must win, but .size-7 comes later in the CSS than
+        // smaller sizes, so the default applies only when none is given.
+        !/(^|\s)size-/.test(className ?? "") && "size-7",
         className,
       )}
       {...rest}

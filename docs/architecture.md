@@ -42,7 +42,7 @@ Types are shared by generating a TypeScript client from an OpenAPI spec. Suggest
 - **Agent adapters**: one per CLI (Claude Code, Codex). Each builds the command line, parses the event stream and maps exit codes and errors.
 - **Workspace manager**: clones, creates and removes worktrees, links skills, writes the git exclude entries.
 - **CI runner**: runs the project's own lint, typecheck, test and build commands from `.factory/factory.yaml`.
-- **Preview manager**: starts the app on a free port per card and runs Playwright against it.
+- **Preview manager**: starts the app's services (`run.services`) on free ports from the pool, in order, for card checks (then runs Playwright against the app service) and for the board's Run page (the run kit, which also streams each service's log).
 - **Memory service**: reads `.factory/memory/`, assembles each run's context pack, stores ad hoc data in SQLite.
 - **Git service**: runs the git CLI to fetch and rebase card branches. Pushes go through `factory gitd`, a separate process running as OS user `factory-git` that alone can read the push credential (an SSH deploy key). The server asks it over a Unix socket to push one `factory/*` branch; it refuses any other ref. No GitHub API or gh in v1.
 

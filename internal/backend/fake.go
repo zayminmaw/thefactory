@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,10 +119,17 @@ func fakeDefault(spec RunSpec, rn *sandbox.Runner) *Result {
 		fakeSh(rn, wt, `mkdir -p .factory/memory && printf '\n- Remove stray broken.txt files before CI.\n' >> .factory/memory/gotchas.md`)
 		return ok(map[string]any{"title": "Note the broken.txt trap", "rationale": "seen on 3 cards", "files_changed": []string{".factory/memory/gotchas.md"}})
 	case "factory-write-tickets":
+		// The draft carries every image the chat sent (files are <id>.<ext>).
+		imageIDs := []int64{}
+		for _, p := range spec.Images {
+			if id, err := strconv.ParseInt(strings.TrimSuffix(filepath.Base(p), filepath.Ext(p)), 10, 64); err == nil {
+				imageIDs = append(imageIDs, id)
+			}
+		}
 		return ok(map[string]any{"reply": "Here is a first card.", "project_md": "# Project\n\nA demo.\n",
 			"initializer": map[string]any{"stack": "Plain shell scripts.", "acceptance_criteria": []map[string]string{}}, "cards": []map[string]any{{
 				"title": "Show a greeting", "description": "Greet the user.", "type": "feature", "priority": 2,
-				"acceptance_criteria": []map[string]string{{"given": "the home page", "when": "it loads", "then": "it says hello"}}, "blocked_by_titles": []string{}}}})
+				"acceptance_criteria": []map[string]string{{"given": "the home page", "when": "it loads", "then": "it says hello"}}, "blocked_by_titles": []string{}, "image_ids": imageIDs}}})
 	case "factory-onboard":
 		return ok(map[string]any{"summary": "a demo repo", "languages": []string{"shell"}, "package_manager": "",
 			"commands":   map[string]string{"setup": "", "lint": "", "typecheck": "", "test": "test ! -f broken.txt && { test ! -f e2e/feature.spec.txt || test -f src/feature.txt; }", "test_related": "", "build": "", "e2e": "test ! -f e2e/feature.spec.txt || test -f src/feature.txt"},

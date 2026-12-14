@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -12,9 +13,10 @@ import (
 
 // IdeaTurn adds the human's message to a Ticket Writer chat and runs the
 // Ticket Writer in the background. Draft cards it writes land in To do as
-// drafts; it never moves them to Ready.
-func (e *Engine) IdeaTurn(ctx context.Context, projectID, sessionID int64, message string) (*store.IdeaSession, error) {
-	if strings.TrimSpace(message) == "" {
+// drafts; it never moves them to Ready. imageIDs are uploads of the project
+// (AddAttachment without a card) sent with the message.
+func (e *Engine) IdeaTurn(ctx context.Context, projectID, sessionID int64, message string, imageIDs []int64) (*store.IdeaSession, error) {
+	if strings.TrimSpace(message) == "" && len(imageIDs) == 0 {
 		return nil, invalid("empty message")
 	}
 	p, err := e.Store.GetProject(ctx, projectID)
@@ -37,18 +39,28 @@ func (e *Engine) IdeaTurn(ctx context.Context, projectID, sessionID int64, messa
 	}
 	e.ideaBusy[is.ID] = true
 	e.mu.Unlock()
-	is.Messages = append(is.Messages, store.IdeaMessage{Role: "human", Text: message, At: store.Now()})
-	if err := e.Store.UpdateIdeaSession(ctx, is); err != nil {
+	release := func() {
 		e.mu.Lock()
 		delete(e.ideaBusy, is.ID)
 		e.mu.Unlock()
+	}
+	if len(imageIDs) > 0 {
+		if err := e.Store.ClaimForIdea(ctx, projectID, is.ID, imageIDs); err != nil {
+			release()
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, invalid("an attached image is missing or belongs elsewhere; attach it again")
+			}
+			return nil, err
+		}
+	}
+	is.Messages = append(is.Messages, store.IdeaMessage{Role: "human", Text: message, At: store.Now(), Images: imageIDs})
+	if err := e.Store.UpdateIdeaSession(ctx, is); err != nil {
+		release()
 		return nil, err
 	}
 	e.Bus.Publish(bus.Event{Type: "idea.updated", ProjectID: projectID, Data: map[string]any{"session": is, "busy": true}})
 	if err := e.ProjectBackground(projectID, "idea", func(ctx context.Context) error { e.ideaRun(ctx, p, is.ID); return nil }); err != nil {
-		e.mu.Lock()
-		delete(e.ideaBusy, is.ID)
-		e.mu.Unlock()
+		release()
 		return nil, err
 	}
 	return is, nil
@@ -105,6 +117,22 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 	var conv strings.Builder
 	for _, m := range is.Messages {
 		fmt.Fprintf(&conv, "**%s:** %s\n\n", m.Role, m.Text)
+		if len(m.Images) > 0 {
+			ids := make([]string, len(m.Images))
+			for i, id := range m.Images {
+				ids[i] = fmt.Sprint(id)
+			}
+			fmt.Fprintf(&conv, "(attached images: %s)\n\n", strings.Join(ids, ", "))
+		}
+	}
+	images, err := e.Store.ListIdeaAttachments(ctx, id)
+	if err != nil {
+		fail(err)
+		return
+	}
+	chatImages := map[int64]bool{}
+	for _, a := range images {
+		chatImages[a.ID] = true
 	}
 	cards, err := e.Store.ListCards(ctx, p.ID)
 	if err != nil {
@@ -119,7 +147,7 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 	if p.Settings.Greenfield {
 		mode = "greenfield project (nothing built yet; an initializer card scaffolds the stack first)"
 	}
-	res, err := e.runAgent(ctx, agentReq{Job: otherJob("idea", id), Project: p, Cfg: cfg, Role: RoleTicketWriter, Dir: repo,
+	res, err := e.runAgent(ctx, agentReq{Job: otherJob("idea", id), Project: p, Cfg: cfg, Role: RoleTicketWriter, Dir: repo, Images: images,
 		Prompt: "Continue the idea chat. Ask what you need to know; write draft cards with acceptance criteria once the goal is clear.",
 		Sections: []section{{Title: "Project", Body: p.Name + ": " + mode}, {Title: "Conversation so far", Body: conv.String(), Data: true},
 			{Title: "Cards already on the board", Body: existing.String(), Data: true}, e.memorySection(repo, conv.String())}})
@@ -142,7 +170,7 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 		byTitle[strings.ToLower(c.Title)] = c.ID
 	}
 	initializer := e.openCardOfKind(ctx, p.ID, store.KindInitializer)
-	var created, failed []string
+	var created, failed, imgFailed []string
 	for _, tc := range out.Cards {
 		c := &store.Card{ProjectID: p.ID, Title: tc.Title, Description: tc.Description, Type: tc.Type, Priority: tc.Priority, IsDraft: true}
 		for _, a := range tc.AC {
@@ -162,12 +190,23 @@ func (e *Engine) ideaRun(ctx context.Context, p *store.Project, id int64) {
 		}
 		byTitle[strings.ToLower(c.Title)] = c.ID
 		created = append(created, c.Key)
+		for _, img := range tc.ImageIDs {
+			if !chatImages[img] {
+				continue // not this chat's image
+			}
+			if err := e.Store.CopyAttachmentToCard(ctx, img, c.ID); err != nil {
+				imgFailed = append(imgFailed, fmt.Sprintf("image %d on %s (%v)", img, c.Key, err))
+			}
+		}
 	}
 	if len(created) > 0 {
 		reply += fmt.Sprintf("\n\n(Draft cards: %s. Edit them, then send them to To do.)", strings.Join(created, ", "))
 	}
 	if len(failed) > 0 {
 		reply += "\n\n(These cards could not be created: " + strings.Join(failed, "; ") + ".)"
+	}
+	if len(imgFailed) > 0 {
+		reply += "\n\n(These images could not be attached: " + strings.Join(imgFailed, "; ") + ". Attach them to the drafts by hand.)"
 	}
 	if initializer != nil && strings.TrimSpace(out.Initializer.Stack) != "" {
 		reply += "\n\n(" + e.applyInitializer(ctx, initializer.ID, out) + ")"

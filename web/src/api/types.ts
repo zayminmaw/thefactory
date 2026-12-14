@@ -19,6 +19,7 @@ export type Run = S["Run"];
 export type RunEvent = S["RunEvent"];
 export type AgentEvent = S["AgentEvent"];
 export type Artifact = S["Artifact"];
+export type Attachment = S["Attachment"];
 export type Diff = S["Diff"];
 export type Gate = S["Gate"];
 export type GateKind = Gate["kind"];
@@ -31,6 +32,10 @@ export type SettingsPatch = S["SettingsPatch"];
 export type Setup = S["Setup"];
 export type IdeaMessage = S["IdeaMessage"];
 export type Metrics = S["Metrics"];
+export type RunKit = S["RunKit"];
+export type RunKitService = S["RunKitService"];
+export type RunKitLogs = S["RunKitLogs"];
+export type RunKitLine = S["RunKitLine"];
 export type StreamEvent = S["StreamEvent"];
 
 // StreamEvent.data is untyped ({}) in openapi.yaml. These describe what the

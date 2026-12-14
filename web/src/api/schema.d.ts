@@ -225,6 +225,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description The project's run on the Run page (state idle before the first start). */
+        get: operations["getRunKit"];
+        put?: never;
+        /**
+         * @description Starts the project's app with every service in factory.yaml's run.services
+         *     (or preview.start as one service "app"). card_id null runs the default branch
+         *     in the factory's run worktree, after a fetch and the setup command; otherwise
+         *     the card's worktree runs as it is. Stops the project's earlier run first.
+         *     Answers at once; progress and logs arrive on the stream (runkit.updated, runkit.log).
+         */
+        post: operations["startRunKit"];
+        /** @description Stops the project's run (SIGINT, then SIGTERM). Its logs stay readable until the next start. */
+        delete: operations["stopRunKit"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{id}/run/logs": {
+        parameters: {
+            query: {
+                /** @description A service name, or setup for the run's own steps */
+                service: string;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get: operations["getRunKitLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cards/{id}": {
         parameters: {
             query?: never;
@@ -475,6 +523,64 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{id}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Upload an image to send with the next idea chat message (pass its id in image_ids). Unsent uploads are dropped after a day. */
+        post: operations["uploadProjectAttachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cards/{id}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get: operations["listCardAttachments"];
+        put?: never;
+        /** @description Attach an image to a card. Every later agent run of the card sees it. */
+        post: operations["uploadCardAttachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attachments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description The image bytes, with the type sniffed on upload. */
+        get: operations["getAttachment"];
+        put?: never;
+        post?: never;
+        /** @description Remove a card's image. Images sent in an idea chat cannot be removed. */
+        delete: operations["deleteAttachment"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1052,6 +1158,33 @@ export interface components {
             /** @description Files in the artifact folder (reports) */
             files: string[];
         };
+        Attachment: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            project_id: number;
+            /** Format: int64 */
+            card_id: number | null;
+            /** Format: int64 */
+            idea_session_id: number | null;
+            name: string;
+            /** @enum {string} */
+            mime: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+            /** Format: int64 */
+            size: number;
+            sha256: string;
+            /** Format: int64 */
+            created_at: number;
+        };
+        AttachmentUpload: {
+            /** @description File name shown on the board */
+            name: string;
+            /**
+             * Format: byte
+             * @description The image, base64. PNG, JPEG, GIF or WebP, at most 8 MB.
+             */
+            data: string;
+        };
         Diff: {
             base: string;
             diff: string;
@@ -1216,6 +1349,8 @@ export interface components {
             text: string;
             /** Format: int64 */
             at: number;
+            /** @description Attachment ids sent with the message */
+            images?: number[];
         };
         IdeaSessionView: {
             /** Format: int64 */
@@ -1273,6 +1408,53 @@ export interface components {
             seq: number;
             event: components["schemas"]["AgentEvent"];
         };
+        RunKitService: {
+            name: string;
+            port: number;
+            /** @description Set for services with a ready_url */
+            url?: string;
+            /** @enum {string} */
+            state: "waiting" | "starting" | "ready" | "exited" | "failed" | "stopped";
+            exit_code?: number | null;
+            error?: string;
+        };
+        RunKit: {
+            /** Format: int64 */
+            project_id: number;
+            /**
+             * Format: int64
+             * @description New for each start; 0 before the first
+             */
+            run_id: number;
+            /** Format: int64 */
+            card_id: number | null;
+            /** @description The branch that runs */
+            label: string;
+            dir?: string;
+            commit?: string;
+            /** @enum {string} */
+            state: "idle" | "preparing" | "setup" | "starting" | "running" | "failed" | "stopped";
+            error?: string;
+            /** @description The service Playwright and the preview link use */
+            app?: string;
+            /** Format: int64 */
+            started_at?: number;
+            services: components["schemas"]["RunKitService"][];
+        };
+        RunKitLine: {
+            /** Format: int64 */
+            seq: number;
+            /** Format: int64 */
+            t: number;
+            text: string;
+        };
+        /** @description One log of a run; also the data of a runkit.log stream event (the lines added since the last one). */
+        RunKitLogs: {
+            /** Format: int64 */
+            run_id: number;
+            service: string;
+            lines: components["schemas"]["RunKitLine"][];
+        };
         /** @description Data of an idea.updated stream event. Reload drafts with GET /api/ideas/{id}. */
         IdeaUpdate: {
             session: {
@@ -1290,11 +1472,12 @@ export interface components {
          *     card.deleted {id}; run.event RunEventLive; run.updated Run;
          *     backend.status Backend[]; gate.updated Gate; project.updated Project;
          *     project.deleted {id};
-         *     idea.updated IdeaUpdate; thread.message ThreadMessage; artifact.created Artifact.
+         *     idea.updated IdeaUpdate; thread.message ThreadMessage; artifact.created Artifact;
+         *     runkit.updated RunKit; runkit.log RunKitLogs.
          */
         StreamEvent: {
             /** @enum {string} */
-            type: "hello" | "card.updated" | "card.deleted" | "run.event" | "run.updated" | "backend.status" | "gate.updated" | "project.updated" | "project.deleted" | "idea.updated" | "thread.message" | "artifact.created";
+            type: "hello" | "card.updated" | "card.deleted" | "run.event" | "run.updated" | "backend.status" | "gate.updated" | "project.updated" | "project.deleted" | "idea.updated" | "thread.message" | "artifact.created" | "runkit.updated" | "runkit.log";
             /** Format: int64 */
             project_id?: number;
             data: unknown;
@@ -1728,6 +1911,110 @@ export interface operations {
             };
         };
     };
+    getRunKit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunKit"];
+                };
+            };
+            404: components["responses"]["Error"];
+        };
+    };
+    startRunKit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: int64 */
+                    card_id?: number | null;
+                };
+            };
+        };
+        responses: {
+            /** @description starting */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunKit"];
+                };
+            };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    stopRunKit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunKit"];
+                };
+            };
+            404: components["responses"]["Error"];
+        };
+    };
+    getRunKitLogs: {
+        parameters: {
+            query: {
+                /** @description A service name, or setup for the run's own steps */
+                service: string;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description log */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunKitLogs"];
+                };
+            };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
     getCard: {
         parameters: {
             query?: never;
@@ -2136,6 +2423,131 @@ export interface operations {
             };
         };
     };
+    uploadProjectAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttachmentUpload"];
+            };
+        };
+        responses: {
+            /** @description stored */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Attachment"];
+                };
+            };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    listCardAttachments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the card's images, oldest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Attachment"][];
+                };
+            };
+        };
+    };
+    uploadCardAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttachmentUpload"];
+            };
+        };
+        responses: {
+            /** @description stored */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Attachment"];
+                };
+            };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    getAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description image */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            404: components["responses"]["Error"];
+        };
+    };
+    deleteAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ok"];
+                };
+            };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
     listGates: {
         parameters: {
             query?: {
@@ -2383,7 +2795,10 @@ export interface operations {
                     project_id: number;
                     /** Format: int64 */
                     session_id?: number;
+                    /** @description May be empty when image_ids is not */
                     message: string;
+                    /** @description Ids from POST /api/projects/{id}/attachments */
+                    image_ids?: number[];
                 };
             };
         };

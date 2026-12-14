@@ -5,6 +5,7 @@ import { qk } from "../api/queries";
 import type { ACInput, Card, CardPatch, CardType } from "../api/types";
 import { CARD_TYPES, parseLabels } from "../lib/cardForm";
 import { raisableTiers } from "../lib/moves";
+import { CardImages, useCardImageUpload, usePasteImages } from "./Attachments";
 import { IconLock, IconPlus, IconX } from "./icons";
 import { useToast } from "./Toast";
 import { Button, cx, Field, IconButton } from "./ui";
@@ -80,6 +81,8 @@ export function CardEditor({
   const [f, setF] = useState<Form>(() => toForm(card));
   const qc = useQueryClient();
   const toast = useToast();
+  const images = useCardImageUpload(card.id);
+  usePasteImages(images.take);
 
   // Take server updates when the user has no local edits.
   // (Adjusting state during render when a prop changes, per the React docs.)
@@ -120,8 +123,13 @@ export function CardEditor({
         <input value={f.title} onChange={(e) => set("title", e.target.value)} required />
       </Field>
       <Field label="Description" hint={compact ? undefined : "Markdown"}>
-        <textarea rows={compact ? 3 : 6} value={f.description} onChange={(e) => set("description", e.target.value)} />
+        <textarea
+          rows={compact ? 3 : 6}
+          value={f.description}
+          onChange={(e) => set("description", e.target.value)}
+        />
       </Field>
+      <CardImages cardId={card.id} editable small={compact} />
       <div className="grid grid-cols-3 gap-3">
         <Field label="Type">
           <select value={f.type} onChange={(e) => set("type", e.target.value as CardType)}>

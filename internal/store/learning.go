@@ -126,6 +126,8 @@ type IdeaMessage struct {
 	Role string `json:"role"` // human | ticket_writer
 	Text string `json:"text"`
 	At   int64  `json:"at"`
+	// Images are attachment ids the human sent with the message.
+	Images []int64 `json:"images,omitempty"`
 }
 
 type IdeaSession struct {
@@ -187,6 +189,8 @@ func (s *Store) Prune(ctx context.Context, runsDays, eventsDays, sigDays int) er
 		{`DELETE FROM runs WHERE started_at < ? AND status <> 'running'`, now - int64(runsDays)*day},
 		{`DELETE FROM failure_signatures WHERE last_seen < ?`, now - int64(sigDays)*day},
 		{`DELETE FROM signature_hits WHERE at < ?`, now - int64(sigDays)*day},
+		// Uploads never sent with an idea chat message.
+		{`DELETE FROM attachments WHERE card_id IS NULL AND idea_session_id IS NULL AND created_at < ?`, now - day},
 	}
 	for _, st := range stmts {
 		if _, err := s.w.ExecContext(ctx, st.q, st.arg); err != nil {

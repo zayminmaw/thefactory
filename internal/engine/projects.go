@@ -696,6 +696,7 @@ func (e *Engine) cleanWorktrees(ctx context.Context) {
 		if out, err := e.WS.RunHook(ctx, c.WorktreePath, "before_remove", cfg.Hooks.BeforeRemove, time.Minute); err != nil {
 			e.Log.Warn("before_remove hook failed; removing the worktree anyway", "card", c.Key, "err", err, "out", ci.Tail(out, 500))
 		}
+		e.stopRunKitForCard(ctx, p.ID, c.ID)
 		unlock := e.lockProject(p.ID)
 		err := e.WS.RemoveWorktree(ctx, e.wsProject(p), c.Key)
 		unlock()

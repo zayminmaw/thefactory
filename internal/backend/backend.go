@@ -34,6 +34,10 @@ type RunSpec struct {
 	// ResumeSession continues a previous session (Ticket Writer chat only).
 	ResumeSession string
 	Env           []string
+	// Images are absolute paths of images the human attached. The context
+	// pack lists them for every backend; Codex also attaches them to the
+	// prompt.
+	Images []string
 }
 
 // Event kinds the factory understands. Raw holds the original JSON line.

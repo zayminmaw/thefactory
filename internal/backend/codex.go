@@ -47,6 +47,12 @@ func (c *Codex) Args(spec RunSpec, schemaPath, lastMsgPath string) []string {
 	if resume {
 		args = []string{"exec", "resume", "--json", "--skip-git-repo-check"}
 	}
+	// --image takes several values, so it must be followed by another flag,
+	// never by the prompt; it gets one comma-separated value (the factory
+	// names the files <id>.<ext>). A resumed thread already holds its images.
+	if len(spec.Images) > 0 && !resume {
+		args = append(args, "--image", strings.Join(spec.Images, ","))
+	}
 	args = append(args, "-c", `approval_policy="never"`)
 	mode := "read-only"
 	if spec.Tools == ToolsEditBash || spec.Tools == ToolsEdit {

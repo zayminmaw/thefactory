@@ -126,6 +126,7 @@ func (e *Engine) DeleteProject(ctx context.Context, id int64, force bool) error 
 		e.Previews.Stop(previewKey("card", c.ID))
 		e.Previews.Stop(previewKey("tests", c.ID))
 	}
+	e.forgetRunKit(ctx, id)
 
 	// Files first: a clone left behind would be reused if a project with the
 	// same name is added again.

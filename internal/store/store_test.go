@@ -214,3 +214,28 @@ func TestUnfinishedUntilMerged(t *testing.T) {
 	}
 	check("merged", false, false)
 }
+
+// The board caches an image by its id forever, so a deleted attachment's id
+// must never come back.
+func TestAttachmentIDsAreNotReused(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	p := &Project{Name: "demo", KeyPrefix: "FAC", ClonePath: "/x"}
+	if err := s.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	a := &Attachment{ProjectID: p.ID, Mime: "image/png", Blob: []byte("a")}
+	if err := s.AddAttachment(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAttachment(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	b := &Attachment{ProjectID: p.ID, Mime: "image/png", Blob: []byte("b")}
+	if err := s.AddAttachment(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if b.ID == a.ID {
+		t.Fatalf("id %d reused after delete", a.ID)
+	}
+}

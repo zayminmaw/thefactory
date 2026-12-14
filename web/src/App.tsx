@@ -9,6 +9,7 @@ import { Home, lastProject } from "./pages/Home";
 import { Ideas } from "./pages/Ideas";
 import { Inbox } from "./pages/Inbox";
 import { MetricsPage } from "./pages/Metrics";
+import { RunPage } from "./pages/Run";
 import { SetupPage } from "./pages/Setup";
 
 function Shell() {
@@ -60,6 +61,7 @@ export const router = createBrowserRouter([
           { path: "ideas", element: <Ideas /> },
           { path: "setup", element: <SetupPage /> },
           { path: "metrics", element: <MetricsPage /> },
+          { path: "run", element: <RunPage /> },
         ],
       },
       { path: "*", element: <Navigate to="/" replace /> },
