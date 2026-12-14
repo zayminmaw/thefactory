@@ -21,7 +21,11 @@ export const qk = {
   settings: ["settings"] as const,
   setup: (projectId: number) => ["setup", projectId] as const,
   metrics: (projectId: number) => ["metrics", projectId] as const,
+  runKit: (projectId: number) => ["runKit", projectId] as const,
+  runKitLogs: (projectId: number) => ["runKitLog", projectId] as const,
+  runKitLog: (projectId: number, service: string) => ["runKitLog", projectId, service] as const,
   idea: (id: number) => ["idea", id] as const,
+  attachments: (cardId: number) => ["attachments", cardId] as const,
 };
 
 const id = (n: number) => ({ params: { path: { id: n } } });
@@ -123,6 +127,22 @@ export function useMetrics(projectId: number | undefined) {
   });
 }
 
+/** The project's run on the Run page; kept live by runkit.updated events. */
+export function useRunKit(projectId: number) {
+  return useQuery({
+    queryKey: qk.runKit(projectId),
+    queryFn: () => unwrap(api.GET("/api/projects/{id}/run", id(projectId))),
+  });
+}
+
+/** Query options for one log of the current run (a service, or "setup"); runkit.log events append to it. */
+export function runKitLogQuery(projectId: number, service: string) {
+  return {
+    queryKey: qk.runKitLog(projectId, service),
+    queryFn: () => unwrap(api.GET("/api/projects/{id}/run/logs", { params: { path: { id: projectId }, query: { service } } })),
+  };
+}
+
 export function useIdea(sessionId: number | undefined) {
   return useQuery({
     queryKey: qk.idea(sessionId ?? 0),
@@ -189,4 +209,9 @@ export function useDecideGate<V extends DecideGateVars = DecideGateVars>(opts?: 
     },
     meta: opts?.meta,
   });
+}
+
+/** A card's images, oldest first. */
+export function useCardAttachments(cardId: number) {
+  return useQuery({ queryKey: qk.attachments(cardId), queryFn: () => unwrap(api.GET("/api/cards/{id}/attachments", id(cardId))) });
 }

@@ -159,6 +159,29 @@ func (m *Manager) CreateWorktree(ctx context.Context, p Project, key string) (st
 	return wt, true, m.LinkSkills(ctx, wt)
 }
 
+// RunWorktreeKey names the worktree the board's Run page starts the
+// default branch in. Card keys never start with "_".
+const RunWorktreeKey = "_run"
+
+// RunWorktree makes or refreshes the Run page's worktree, detached at
+// origin/<default>. Tracked files are reset; untracked and ignored files
+// (installed dependencies, build output) are kept so the next run starts
+// fast. It never touches the clone's own checkout. Callers have synced.
+func (m *Manager) RunWorktree(ctx context.Context, p Project) (string, error) {
+	wt := m.WorktreePath(p.Name, RunWorktreeKey)
+	if _, err := os.Stat(filepath.Join(wt, ".git")); err == nil {
+		_, err := m.Run.Git(ctx, wt, "checkout", "-q", "--force", "--detach", BaseRef(p))
+		return wt, err
+	}
+	repo := m.RepoPath(p.Name)
+	m.Run.Git(ctx, repo, "worktree", "prune")
+	if err := m.Run.MkdirAll(ctx, filepath.Dir(wt)); err != nil {
+		return "", err
+	}
+	_, err := m.Run.Git(ctx, repo, "worktree", "add", "-q", "--detach", wt, BaseRef(p))
+	return wt, err
+}
+
 // RemoveWorktree deletes a card's worktree; its branch is kept.
 func (m *Manager) RemoveWorktree(ctx context.Context, p Project, key string) error {
 	wt := m.WorktreePath(p.Name, key)

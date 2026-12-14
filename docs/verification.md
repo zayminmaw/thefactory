@@ -19,12 +19,22 @@ Verification is the factory's sensor: automation can only be trusted as far as t
 
 1. Rebase the branch on the latest default branch. On conflict, the Implementer gets one try to resolve it; otherwise Needs you.
 2. Full CI suite.
-3. **Preview.** Start the app with `factory.yaml`'s `preview.start` command on a free port from a pool (default 4100–4199), and wait for `preview.ready_url` to answer. The board shows the link; the preview stays up while the card waits in Needs you.
+3. **Preview.** Start the app's services (`run.services`, or else `preview.start`; see [data-model.md](data-model.md#factoryfactoryyaml-per-project-in-git)) on free ports from a pool (default 4100–4199), each after the one before is ready. The board shows the link; the preview stays up while the card waits in Needs you.
 4. **Playwright.** Run the Test Author's E2E tests (or the holdout set) against the preview, then a smoke suite (`preview.smoke`: pages load, no console errors, key routes return 200). The HTML report, traces and screenshots are saved and shown on the card.
 5. **Release step.** Writes a changelog entry from the card and diff (Keep a Changelog format, under `Unreleased`) as part of the branch.
 6. Push: low tier pushes its branch; medium and high go to Needs you for push approval. The user opens and merges the PR.
 
 The image ships Playwright with Chromium only, to keep it small. Projects that need Firefox or WebKit can enable them in `factory.yaml`, which installs them in a cached volume.
+
+## Run kit (the board's Run page)
+
+The user can run the app by hand from the Run page and watch every service's log. It starts the same services as card checks, so what the user tries is what Playwright tested.
+
+- **What runs:** the default branch or any card that has a worktree. The default branch runs in its own detached worktree, `worktrees/_run`, reset to `origin/<default>` after a fetch on each start, never in the clone's checkout that card worktrees branch from. Untracked files (installed dependencies) are kept between runs. It runs `commands.setup` (or else `hooks.after_create`) first, streamed to the `setup` log, with a 10-minute limit. A card's worktree runs as it is, with no setup, since its CI already installed dependencies and a second install could race a running stage.
+- **One run per project.** Starting again (or Restart) stops the run before. Stop sends SIGINT, then SIGTERM, to each service, the last started first. Logs stay readable until the next start.
+- **Logs:** each service keeps its last 5000 lines (a carriage return overwrites the line, as in a terminal). New lines reach the board in batches every 250 ms on the SSE stream; a client that misses lines refetches the log. The board renders ANSI colours as text styles and never as HTML.
+- **Lifecycle:** removing the project, deleting the card or cleaning up its worktree stops a run on it. Shutting the factory down stops every run. A run is not project work, so it never blocks removing a project; only its start (fetch, setup, waiting for services to be ready) is.
+- Everything runs as `agent`, like card checks, on ports the compose file already publishes on loopback.
 
 ## What needs extra care
 

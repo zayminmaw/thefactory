@@ -579,9 +579,9 @@ func (e *Engine) quickTestRun(ctx context.Context, se *stageEnv, dir string) (pa
 			return false, out, fmt.Errorf("setup command exited %d", code)
 		}
 	}
-	if cmds.E2E != "" && se.cfg.Preview.Start != "" {
+	if svcs, _ := se.cfg.AppServices(); cmds.E2E != "" && len(svcs) > 0 {
 		key := previewKey("tests", se.card.ID)
-		port, plog, err := e.Previews.Start(ctx, key, dir, se.cfg.Preview.Start, se.cfg.Preview.ReadyURL, nil)
+		port, plog, err := e.startApp(ctx, key, dir, se.cfg)
 		defer e.Previews.Stop(key)
 		if err != nil {
 			return false, plog, fmt.Errorf("preview did not start: %w", err)
@@ -1048,8 +1048,8 @@ func (e *Engine) stageVerifying(ctx context.Context, cardID, gen int64) error {
 	}
 	// 3. Preview and 4. Playwright.
 	stamp := time.Now().Format("20060102-150405")
-	if se.cfg.Preview.Start != "" {
-		port, plog, err := e.Previews.Start(ctx, previewKey("card", cardID), se.wt, se.cfg.Preview.Start, se.cfg.Preview.ReadyURL, nil)
+	if svcs, _ := se.cfg.AppServices(); len(svcs) > 0 {
+		port, plog, err := e.startApp(ctx, previewKey("card", cardID), se.wt, se.cfg)
 		if err != nil {
 			e.artifact(ctx, cardID, 0, "ci_log", "preview", []byte(plog), "")
 			return e.sendBack(ctx, cardID, gen, se.cfg, board.Verifying, "preview did not start: "+err.Error())

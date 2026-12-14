@@ -210,6 +210,7 @@ func (e *Engine) DeleteCard(ctx context.Context, id int64) error {
 	}
 	e.interrupt(id)
 	e.Previews.Stop(previewKey("card", id))
+	e.stopRunKitForCard(ctx, c.ProjectID, id)
 	if c.WorktreePath != "" {
 		if p, err := e.Store.GetProject(ctx, c.ProjectID); err == nil {
 			unlockP := e.lockProject(p.ID)

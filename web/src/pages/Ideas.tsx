@@ -2,7 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, unwrap } from "../api/client";
 import { qk, useCards, useIdea } from "../api/queries";
-import type { Card } from "../api/types";
+import type { Attachment, Card } from "../api/types";
+import { AttachButton, CardImages, ImageDrop, Thumb, uploadIdeaImage, useImageIntake, usePasteImages } from "../components/Attachments";
+import { attachmentUrl } from "../lib/images";
 import { Spinner } from "../components/Badges";
 import { IconArrowRight, IconSend, IconSpark } from "../components/icons";
 import { Badge, Button, cx, EmptyNote, ErrorNote } from "../components/ui";
@@ -22,6 +24,8 @@ export function Ideas() {
   const idea = useIdea(sessionId);
   const cards = useCards(pid);
   const [message, setMessage] = useState("");
+  // Images uploaded for the next message; their ids go with it.
+  const [images, setImages] = useState<Attachment[]>([]);
   const end = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
 
@@ -39,16 +43,33 @@ export function Ideas() {
 
   useEffect(() => {
     setSessionId(Number(localStorage.getItem(sessionKey(pid))) || undefined);
+    setImages([]); // uploads belong to one project
   }, [pid]);
+
+  const upload = useMutation({
+    mutationFn: async (files: File[]) => {
+      for (const f of files) {
+        const a = await uploadIdeaImage(pid, f);
+        setImages((cur) => [...cur, a]);
+      }
+    },
+  });
+  const intake = useImageIntake((files) => upload.mutate(files));
+  usePasteImages(intake.take);
 
   const send = useMutation({
     mutationFn: (text: string) =>
-      unwrap(api.POST("/api/ideas", { body: { project_id: pid, session_id: sessionId, message: text } })),
+      unwrap(
+        api.POST("/api/ideas", {
+          body: { project_id: pid, session_id: sessionId, message: text, image_ids: images.map((a) => a.id) },
+        }),
+      ),
     onSuccess: (view) => {
       localStorage.setItem(sessionKey(pid), String(view.id));
       setSessionId(view.id);
       qc.setQueryData(qk.idea(view.id), view);
       setMessage("");
+      setImages([]);
     },
   });
 
@@ -64,7 +85,8 @@ export function Ideas() {
   const busy = idea.data?.busy || send.isPending;
 
   const pending = drafts.filter((d) => d.is_draft).length;
-  const submit = () => message.trim() && !busy && send.mutate(message.trim());
+  const canSend = (message.trim() !== "" || images.length > 0) && !busy && !upload.isPending;
+  const submit = () => canSend && send.mutate(message.trim());
 
   return (
     <div className="flex h-full min-h-0">
@@ -135,7 +157,14 @@ export function Ideas() {
                     {m.role !== "human" && (
                       <div className="mb-1 text-[11px] font-semibold text-ink-faint">{m.role === "system" ? "System" : "Ticket Writer"}</div>
                     )}
-                    <Markdown source={m.text} onAccent={m.role === "human"} />
+                    {m.images && m.images.length > 0 && (
+                      <div className={cx("flex flex-wrap gap-1.5", m.text && "mb-2")}>
+                        {m.images.map((id) => (
+                          <Thumb key={id} src={attachmentUrl(id)} name={`image ${id}`} />
+                        ))}
+                      </div>
+                    )}
+                    {m.text && <Markdown source={m.text} onAccent={m.role === "human"} />}
                   </div>
                 </li>
               ))}
@@ -156,7 +185,20 @@ export function Ideas() {
             submit();
           }}
         >
-          <div className="mx-auto flex max-w-2xl items-end gap-2 rounded-xl border border-line bg-canvas p-1.5 focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/15">
+          <ImageDrop
+            onFiles={intake.take}
+            className="mx-auto flex max-w-2xl flex-col rounded-xl border border-line bg-canvas p-1.5 focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/15"
+          >
+          {(images.length > 0 || upload.isPending) && (
+            <div className="flex flex-wrap items-center gap-2 px-1.5 pt-1 pb-2">
+              {images.map((a) => (
+                <Thumb key={a.id} src={attachmentUrl(a.id)} name={a.name} small onRemove={() => setImages((cur) => cur.filter((x) => x.id !== a.id))} />
+              ))}
+              {upload.isPending && <Spinner label="uploading" />}
+            </div>
+          )}
+          <div className="flex items-end gap-2">
+            <AttachButton onFiles={intake.take} disabled={busy} label="Attach images" iconOnly />
             <textarea
               ref={input}
               rows={1}
@@ -172,11 +214,12 @@ export function Ideas() {
                 }
               }}
             />
-            <Button variant="primary" size="md" type="submit" disabled={!message.trim() || busy} title="Send (⌘↵)">
+            <Button variant="primary" size="md" type="submit" disabled={!canSend} title="Send (⌘↵)">
               <IconSend size={14} /> Send
             </Button>
           </div>
-          <p className="mx-auto mt-1.5 max-w-2xl text-[11px] text-ink-faint">⌘↵ to send</p>
+          </ImageDrop>
+          <p className="mx-auto mt-1.5 max-w-2xl text-[11px] text-ink-faint">⌘↵ to send · paste, drop or attach screenshots and mockups</p>
         </form>
       </section>
 
@@ -262,6 +305,7 @@ function DraftCard({ card, allCards }: { card: Card; allCards: Card[] }) {
               <Markdown source={card.description} />
             </div>
           )}
+          <CardImages cardId={card.id} small className="mt-2" />
           {card.acceptance_criteria?.length > 0 && (
             <ol className="mt-2 flex flex-col gap-1 text-xs text-ink-muted">
               {card.acceptance_criteria.map((a) => (

@@ -12,6 +12,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,6 +55,10 @@ func (r *Runner) Command(dir string, env []string, name string, args ...string) 
 	}
 	cmd.Dir = dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// A child that left the process group (setsid, nohup, a daemonizing
+	// server) can hold stdout open after the process exits; without a
+	// limit Wait would block on it forever.
+	cmd.WaitDelay = waitDelay
 	return cmd
 }
 
@@ -148,36 +153,47 @@ func (t *TailBuffer) String() string {
 // Run executes a command to completion with a timeout, returning combined
 // output. On timeout the process group is stopped.
 func (r *Runner) Run(ctx context.Context, dir string, env []string, timeout time.Duration, stdin []byte, name string, args ...string) (string, int, error) {
-	cmd := r.Command(dir, env, name, args...)
 	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	var in io.Reader
 	if stdin != nil {
-		cmd.Stdin = bytes.NewReader(stdin)
+		in = bytes.NewReader(stdin)
+	}
+	code, err := r.run(ctx, dir, env, timeout, in, &out, name, args...)
+	return out.String(), code, err
+}
+
+// run is Run writing the combined output to w as it comes.
+func (r *Runner) run(ctx context.Context, dir string, env []string, timeout time.Duration, stdin io.Reader, w io.Writer, name string, args ...string) (int, error) {
+	cmd := r.Command(dir, env, name, args...)
+	cmd.Stdout, cmd.Stderr = w, w
+	if stdin != nil {
+		cmd.Stdin = stdin
 	}
 	if err := cmd.Start(); err != nil {
-		return "", -1, err
+		return -1, err
 	}
 	werr, stopErr := r.waitOrStop(ctx, cmd, timeout)
 	if stopErr != nil {
-		return out.String(), -1, stopErr
+		return -1, stopErr
 	}
 	code := 0
 	if cmd.ProcessState != nil {
 		code = cmd.ProcessState.ExitCode()
 	}
-	if werr != nil {
-		if _, ok := werr.(*exec.ExitError); ok {
-			return out.String(), code, nil
-		}
-		return out.String(), code, werr
+	if _, ok := werr.(*exec.ExitError); ok {
+		return code, nil
 	}
-	return out.String(), code, nil
+	return code, werr
 }
 
 // Shell runs `sh -c script` in dir.
 func (r *Runner) Shell(ctx context.Context, dir string, env []string, timeout time.Duration, script string) (string, int, error) {
 	return r.Run(ctx, dir, env, timeout, nil, "sh", "-c", script)
+}
+
+// ShellTo is Shell writing the output to w as it comes.
+func (r *Runner) ShellTo(ctx context.Context, dir string, env []string, timeout time.Duration, w io.Writer, script string) (int, error) {
+	return r.run(ctx, dir, env, timeout, nil, w, "sh", "-c", script)
 }
 
 // Git runs git as the agent user and returns trimmed stdout (stderr is
@@ -204,6 +220,9 @@ func (r *Runner) GitRaw(ctx context.Context, dir string, args ...string) (string
 	}
 	return stdout.String(), nil
 }
+
+// waitDelay is how long Wait waits for output pipes after the process exits.
+const waitDelay = 5 * time.Second
 
 // stopGrace is how long Run and Git wait after each signal when stopping.
 const stopGrace = 5 * time.Second

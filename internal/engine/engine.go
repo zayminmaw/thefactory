@@ -44,6 +44,7 @@ type Engine struct {
 	settingsMu sync.Mutex // project settings read-modify-write
 	cardMu     keyedMutex
 	projMu     keyedMutex                   // serializes git operations on a project's clone
+	kitMu      keyedMutex                   // serializes starting a project's run (runkit.go)
 	overlapMu  keyedMutex                   // per project: one plan-overlap check at a time (overlap.go)
 	gen        map[int64]int64              // bumped when a human interrupts a card
 	cancels    map[int64]context.CancelFunc // running stage per card
@@ -56,6 +57,7 @@ type Engine struct {
 	wake       chan struct{}
 	ideaBusy   map[int64]bool
 	pwork      map[int64]*projectWork // per project, see remove.go
+	kits       map[int64]*runKit      // per project: the Run page's run (runkit.go)
 }
 
 // jobKey names a job that holds backend slots: "card:12", "onboard:3", "idea:5".
@@ -99,7 +101,7 @@ type stageSlot struct {
 func New(st *store.Store, b *bus.Bus, s config.Settings, backends map[string]backend.Backend, ws *workspace.Manager, rn *sandbox.Runner, p gitd.Pusher, pv *preview.Manager) *Engine {
 	e := &Engine{Store: st, Bus: b, Settings: s, Backends: backends, WS: ws, Runner: rn, Pusher: p, Previews: pv,
 		Log: slog.Default(), gen: map[int64]int64{}, cancels: map[int64]context.CancelFunc{},
-		running: map[jobKey]stageSlot{}, bstate: map[string]*backendState{}, wake: make(chan struct{}, 1), ideaBusy: map[int64]bool{}, pwork: map[int64]*projectWork{}}
+		running: map[jobKey]stageSlot{}, bstate: map[string]*backendState{}, wake: make(chan struct{}, 1), ideaBusy: map[int64]bool{}, pwork: map[int64]*projectWork{}, kits: map[int64]*runKit{}}
 	e.life, e.stopLife = context.WithCancel(context.Background())
 	for name := range backends {
 		e.bstate[name] = &backendState{}

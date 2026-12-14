@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
 	"go.yaml.in/yaml/v3"
@@ -29,6 +31,68 @@ type Preview struct {
 	ReadyURL string   `yaml:"ready_url" json:"ready_url"` // {port} is replaced
 	Smoke    []string `yaml:"smoke" json:"smoke"`
 	Browsers []string `yaml:"browsers" json:"browsers"` // extra browsers: firefox, webkit
+}
+
+// Run lists the app's services (docs/data-model.md › run). Card checks
+// and the board's Run page both start them; without it, preview.start runs
+// as a single service named "app".
+type Run struct {
+	Services []RunService `yaml:"services" json:"services"`
+	App      string       `yaml:"app,omitempty" json:"app,omitempty"` // the service Playwright and the preview link use; default: the last
+}
+
+type RunService struct {
+	Name     string            `yaml:"name" json:"name"`
+	Command  string            `yaml:"command" json:"command"`                         // {port} and {port.<name>} are replaced
+	ReadyURL string            `yaml:"ready_url,omitempty" json:"ready_url,omitempty"` // same placeholders
+	Env      map[string]string `yaml:"env,omitempty" json:"env,omitempty"`             // same placeholders in values
+}
+
+var serviceName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
+// AppServices is what starts the app: run.services, or else preview.start
+// as one service "app" (ready at preview.ready_url, by default
+// http://localhost:{port}/). It also names the app service. Nothing is
+// returned when neither is set.
+func (p Project) AppServices() ([]RunService, string) {
+	if len(p.Run.Services) > 0 {
+		app := p.Run.App
+		if app == "" {
+			app = p.Run.Services[len(p.Run.Services)-1].Name
+		}
+		return p.Run.Services, app
+	}
+	if strings.TrimSpace(p.Preview.Start) == "" {
+		return nil, ""
+	}
+	ready := p.Preview.ReadyURL
+	if ready == "" {
+		ready = "http://localhost:{port}/"
+	}
+	return []RunService{{Name: "app", Command: p.Preview.Start, ReadyURL: ready}}, "app"
+}
+
+func checkRun(r Run) error {
+	seen := map[string]bool{}
+	for i, s := range r.Services {
+		if !serviceName.MatchString(s.Name) {
+			return fmt.Errorf("factory.yaml: run.services[%d].name %q: use 1-32 lowercase letters, digits, - or _", i, s.Name)
+		}
+		if s.Name == "setup" {
+			return fmt.Errorf("factory.yaml: run.services[%d]: the name \"setup\" is reserved for the setup log", i)
+		}
+		if seen[s.Name] {
+			return fmt.Errorf("factory.yaml: run.services: %q appears twice", s.Name)
+		}
+		seen[s.Name] = true
+		if strings.TrimSpace(s.Command) == "" {
+			return fmt.Errorf("factory.yaml: run.services[%d] (%s): command is empty", i, s.Name)
+		}
+	}
+	if r.App != "" && !seen[r.App] {
+		return fmt.Errorf("factory.yaml: run.app %q is not one of run.services", r.App)
+	}
+	return nil
 }
 
 type Role struct {
@@ -88,6 +152,7 @@ type Project struct {
 	Version        int      `yaml:"version" json:"version"`
 	Commands       Commands `yaml:"commands" json:"commands"`
 	Preview        Preview  `yaml:"preview" json:"preview"`
+	Run            Run      `yaml:"run,omitempty" json:"run"`
 	Roles          Roles    `yaml:"roles" json:"roles"`
 	Risk           Risk     `yaml:"risk" json:"risk"`
 	ProtectedPaths []string `yaml:"protected_paths" json:"protected_paths"`
@@ -132,6 +197,9 @@ func ParseProject(b []byte) (Project, error) {
 		if err := CheckEffort(r.Backend, r.Effort); err != nil {
 			return p, fmt.Errorf("factory.yaml: roles.%s.effort: %w", name, err)
 		}
+	}
+	if err := checkRun(p.Run); err != nil {
+		return p, err
 	}
 	if err := checkPatterns("protected_paths", p.ProtectedPaths); err != nil {
 		return p, err

@@ -106,6 +106,9 @@ type agentReq struct {
 	Sections  []section
 	Attempt   int
 	BashAllow []string
+	// Images are attachments the run sees besides the card's own (an idea
+	// chat's images).
+	Images []*store.Attachment
 	// ResumeOf is a run that stopped at a usage limit; this run continues
 	// its CLI session. Set by runAgent.
 	ResumeOf *store.Run
@@ -231,6 +234,13 @@ func (e *Engine) runAgentOnce(ctx context.Context, req agentReq, attempt int) (a
 
 	runDir := workspace.RunDir(req.Dir, run.ID)
 	rel, _ := filepath.Rel(req.Dir, runDir)
+	imgs, err := e.stageImages(ctx, req, runDir, rel)
+	if err != nil {
+		return e.failRun(ctx, run, res, "stage images: "+err.Error())
+	}
+	if len(imgs) > 0 {
+		req.Sections = append(slices.Clone(req.Sections), imagesSection(imgs))
+	}
 	pack := e.contextPack(req, run.ID, rel)
 	if err := e.Runner.WriteFile(ctx, filepath.Join(runDir, "context.md"), []byte(pack)); err != nil {
 		return e.failRun(ctx, run, res, "write context: "+err.Error())
@@ -247,6 +257,9 @@ func (e *Engine) runAgentOnce(ctx context.Context, req agentReq, attempt int) (a
 	spec := backend.RunSpec{RunID: run.ID, Role: req.Role, Skill: def.Skill, Worktree: req.Dir, Prompt: prompt,
 		ContextFile: rel + "/context.md", Model: model, Effort: effort, Tools: def.Tools, BashAllow: allow, MaxTurns: rc.MaxTurns,
 		BudgetUSD: rc.BudgetUSD, OutputSchema: def.Schema}
+	for _, im := range imgs {
+		spec.Images = append(spec.Images, im.Abs)
+	}
 	if req.ResumeOf != nil {
 		spec.ResumeSession = req.ResumeOf.SessionID
 	}

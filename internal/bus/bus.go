@@ -9,7 +9,7 @@ import (
 
 // Event is one message on the live stream.
 type Event struct {
-	Type      string `json:"type"` // card.updated | card.deleted | run.event | run.updated | backend.status | gate.updated | project.updated | idea.updated
+	Type      string `json:"type"` // card.updated | card.deleted | run.event | run.updated | backend.status | gate.updated | project.updated | idea.updated | runkit.updated | runkit.log
 	ProjectID int64  `json:"project_id,omitempty"`
 	Data      any    `json:"data"`
 }

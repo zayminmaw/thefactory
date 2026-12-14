@@ -12,10 +12,13 @@ import type {
   Project,
   Run,
   RunEvent,
+  RunKit,
+  RunKitLogs,
   StreamEvent,
   ThreadMessage,
 } from "../api/types";
 import { liveToRunEvent, mergeRunEvents } from "../lib/runEvents";
+import { mergeKitLines } from "../lib/runkit";
 import { notifyNeedsYou } from "./notify";
 
 /** Latest run per card, learned from run.updated and runs lists (the Card schema has no backend field). */
@@ -165,6 +168,23 @@ export function applyStreamEvent(qc: QueryClient, ev: StreamEvent) {
     case "thread.message": {
       const m = data as ThreadMessage;
       qc.setQueryData<ThreadMessage[]>(qk.thread(m.card_id), (l) => upsert(l, m));
+      return;
+    }
+    case "runkit.updated": {
+      const k = data as RunKit;
+      const prev = qc.getQueryData<RunKit>(qk.runKit(k.project_id));
+      qc.setQueryData<RunKit>(qk.runKit(k.project_id), k);
+      // A new run starts with empty logs.
+      if (prev && prev.run_id !== k.run_id) qc.invalidateQueries({ queryKey: qk.runKitLogs(k.project_id) });
+      return;
+    }
+    case "runkit.log": {
+      const live = data as RunKitLogs;
+      if (ev.project_id == null || !live?.service) return;
+      const key = qk.runKitLog(ev.project_id, live.service);
+      const next = mergeKitLines(qc.getQueryData<RunKitLogs>(key), live);
+      if (next === "refetch") scheduleInvalidate(qc, key);
+      else if (next) qc.setQueryData<RunKitLogs>(key, next);
       return;
     }
     case "artifact.created": {

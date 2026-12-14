@@ -19,7 +19,8 @@
 | `secrets` | name, value (path of the push key only; never agent credentials) |
 | `signature_hits`, `review_findings`, `flaky_tests` | Which cards hit each failure signature or reviewer finding, and flaky tests (Librarian evidence) |
 | `card_notes` | Implementer notes for the Fixer (never shown to the Reviewer) |
-| `idea_sessions` | Ticket Writer chats |
+| `idea_sessions` | Ticket Writer chats (each message lists the image ids sent with it) |
+| `attachments` | Images the human attaches: id, project\_id, card\_id or idea\_session\_id, name, mime (sniffed: PNG, JPEG, GIF, WebP; 8 MB each, 20 per card), blob. An upload sent with no chat message yet has neither id and is pruned after a day |
 
 ## HTTP API (served on loopback by default)
 
@@ -32,11 +33,13 @@ The full contract is `api/openapi.yaml`; the board's TypeScript client is genera
 - `POST /api/cards/{id}/thread` (answer a question)
 - `POST /api/gates/{id}/approve`, `POST /api/gates/{id}/reject`
 - `GET /api/cards/{id}/runs`, `GET /api/runs/{id}/events` (paged)
-- `GET /api/stream` (SSE): card moves, run events, backend status
+- `GET /api/stream` (SSE): card moves, run events, backend status, Run page state (`runkit.updated`) and log lines (`runkit.log`, batched every 250 ms)
 - `POST /api/runs/{id}/cancel`
 - `GET /api/backends`, `POST /api/backends/{name}/check`
-- `POST /api/ideas` (Ticket Writer chat turn), `GET /api/ideas/{id}`
+- `POST /api/ideas` (Ticket Writer chat turn, with optional `image_ids`), `GET /api/ideas/{id}`
+- `GET/POST /api/cards/{id}/attachments`, `POST /api/projects/{id}/attachments` (an image for the next chat message), `GET/DELETE /api/attachments/{id}`. Uploads are JSON `{name, data}` with the bytes in base64, so the JSON-only rule below holds
 - `GET/PUT /api/projects/{id}/setup`, `POST /api/projects/{id}/baseline`, `PUT /api/projects/{id}/columns/{column}/mode`
+- `GET/POST/DELETE /api/projects/{id}/run` (the Run page: status, start with `{card_id}` or null for the default branch, stop), `GET /api/projects/{id}/run/logs?service=` (one log; `setup` is the run's own steps)
 - `GET /api/projects/{id}/metrics`, `GET/PATCH /api/settings`, `GET /api/terminal` (WebSocket sign-in terminal, the fallback to the command each backend reports in `sign_in`)
 
 The API refuses requests whose Host is not loopback (DNS rebinding), cross-origin mutations, and non-JSON mutations (CSRF).
@@ -54,9 +57,19 @@ commands:
   e2e: pnpm playwright test              # BASE_URL points at the card's preview
   build: pnpm build
 preview:
-  start: pnpm preview --port {port}
+  start: pnpm preview --port {port}      # used only when run.services is not set
   ready_url: http://localhost:{port}/
   smoke: [/, /login]
+run:                                     # optional: the app's services
+  services:                              # started in this order, each once the one before is ready
+    - name: api
+      command: pnpm --filter api start --port {port}
+      ready_url: http://localhost:{port}/health
+    - name: web
+      command: pnpm --filter web preview --port {port}
+      ready_url: http://localhost:{port}/
+      env: { API_URL: "http://localhost:{port.api}" }
+  app: web                               # Playwright's BASE_URL and the preview link; default: the last service
 roles:
   spec_checker: { backend: claude, tier: small }
   planner:      { backend: claude, tier: strong, effort: high }   # effort overrides the tier's
@@ -75,6 +88,8 @@ hooks:
   after_run: ""
   before_remove: ""
 ```
+
+`run.services` defines how the app starts, for card checks (Verifying's preview and Playwright, and the contract-test run) and for the board's Run page alike, so the two cannot drift apart. Without it, `preview.start` runs as one service named `app`. Each service gets its own port from the preview pool. `{port}` is its own port and `{port.<name>}` another service's, in `command`, `ready_url` and `env` values. Every service also sees `PORT`, `PORT_<NAME>` for each service (upper case, other characters as `_`), `HOST=0.0.0.0`, `BROWSER=none` and `PYTHONUNBUFFERED=1` (so output reaches the log as it is written). A service with a `ready_url` is ready when that URL answers below 500 (within 3 minutes); one without is ready once it has stayed up for a second, and the board shows no link for it. Names are 1–32 lowercase letters, digits, `-` or `_`, unique, and not `setup`. If a service fails to become ready, the services already started are stopped.
 
 Path patterns (`risk.high_paths`, `protected_paths`) are doublestar globs. A pattern that does not parse is rejected when `factory.yaml` loads. A card whose worktree holds a `factory.yaml` that cannot be loaded stops in Needs you with the error; it never falls back to defaults. If a malformed pattern reaches the risk rules anyway, it counts as a match, so it raises the tier rather than passing silently.
 
