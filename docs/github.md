@@ -31,7 +31,7 @@ Without a token, or for a remote that is not GitHub, the card's **Open pull requ
 
 Off by default; **Project setup › Merging** turns it on. A card pushed while it is on, whose final tier is low, is merged by the factory. The method comes from `factory.yaml` `merge.method` (default `squash`). The decision is taken at push time and stored on the card, so changing the setting later affects only new pushes.
 
-The factory merges only on GitHub with a token. Until the project pushes to GitHub (a folder project connected under **Remote**) and the token is set, both **Merging** switches can only be turned off, and a card pushed while either is on gets a note that nothing was merged and why.
+The factory merges only on GitHub with a token. Until the project pushes to GitHub (a folder project connected under **Remote**) and a working token is set, both **Merging** switches can only be turned off: the server refuses to turn one on, and the remote view gives the reason (`can_merge`, `cant_merge`). A switch left on after the token or remote goes away stays on, and a card pushed then gets a note that nothing was merged and why.
 
 The merge watcher polls each auto-merge card's PR about once a minute:
 

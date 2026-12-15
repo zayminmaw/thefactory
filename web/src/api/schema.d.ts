@@ -1455,6 +1455,10 @@ export interface components {
             /** @description origin as an HTTPS URL to connect, when it is on GitHub */
             connect_url: string;
             token: components["schemas"]["TokenStatus"];
+            /** @description The factory can open and merge pull requests here (GitHub remote and a working token) */
+            can_merge: boolean;
+            /** @description Why it cannot, when can_merge is false */
+            cant_merge: string;
         };
         RemoteCheck: {
             repo: string;

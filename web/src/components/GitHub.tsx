@@ -226,17 +226,17 @@ export function MergingPanel({ project }: { project: Project }) {
     },
   });
   const s = project.settings;
-  const canMerge = remote.data?.kind === "github" && remote.data.token.set && !remote.data.token.error;
-  // Until the factory can merge, the switches only turn off: on, they would
-  // skip your approvals and still merge nothing.
-  const blocked = !!remote.data && !canMerge;
-  const whyBlocked = blocked ? "The factory can merge only on GitHub, with a token" : undefined;
+  // Until the factory can merge, the switches only turn off (the server
+  // refuses to turn them on): on, they would skip your approvals and still
+  // merge nothing.
+  const blocked = !!remote.data && !remote.data.can_merge;
+  const whyBlocked = blocked ? `The factory cannot merge yet: ${remote.data?.cant_merge}` : undefined;
   return (
     <Panel title="Merging" description="Which pull requests the factory merges itself, once GitHub's checks pass. The method comes from factory.yaml (merge.method, default squash).">
       <div className="flex flex-col gap-4">
         {blocked && (
           <Callout tone="warn" icon={<IconAlert />}>
-            The factory can merge only on GitHub, with a token: connect the remote above and add the token on Agents and settings.
+            {whyBlocked}.
             {(s.auto_merge_low || s.dark_factory) && " Until then nothing is merged, so turn these off or connect the remote."}
           </Callout>
         )}

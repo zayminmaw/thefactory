@@ -294,13 +294,14 @@ func TestOriginURLAndCompareLink(t *testing.T) {
 		t.Fatalf("view %+v", v)
 	}
 	rv, err := h.e.Remote(h.ctx, p.ID)
-	if err != nil || rv.Kind != "folder" || rv.ConnectURL != "https://github.com/o/demo.git" {
+	if err != nil || rv.Kind != "folder" || rv.ConnectURL != "https://github.com/o/demo.git" || rv.CanMerge || rv.CantMerge == "" {
 		t.Fatalf("remote %+v %v", rv, err)
 	}
 }
 
-// A folder project cannot open or merge PRs: with dark factory on, the push
-// note says nothing was merged, and the Done card's thread is closed.
+// A folder project cannot open or merge PRs: dark factory mode cannot be
+// turned on; left on (from before the remote went away), the push note says
+// nothing was merged, and the Done card's thread is closed.
 func TestFolderPushWarnsAutoMergeAndClosesThread(t *testing.T) {
 	h := newHarness(t, nil)
 	p := h.project()
@@ -309,7 +310,11 @@ func TestFolderPushWarnsAutoMergeAndClosesThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	on := true
-	p, err := h.e.PatchProject(h.ctx, p.ID, ProjectPatch{DarkFactory: &on})
+	var inv *ErrInvalid
+	if _, err := h.e.PatchProject(h.ctx, p.ID, ProjectPatch{DarkFactory: &on}); !errors.As(err, &inv) {
+		t.Fatalf("dark factory on a folder project: %v", err)
+	}
+	p, err := h.e.updateProject(h.ctx, p.ID, func(p *store.Project) { p.Settings.DarkFactory = true })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,12 +323,11 @@ func TestFolderPushWarnsAutoMergeAndClosesThread(t *testing.T) {
 	thread, _ := h.e.Store.ListThread(h.ctx, c.ID)
 	warned := false
 	for _, m := range thread {
-		warned = warned || strings.Contains(m.Body, "Dark factory mode is on, but this project pushes to a local folder")
+		warned = warned || strings.Contains(m.Body, "Dark factory mode is on, but nothing was merged: this project pushes to its local folder")
 	}
 	if !warned {
 		t.Fatalf("no dark factory warning in the push note: %+v", thread)
 	}
-	var inv *ErrInvalid
 	if _, err := h.e.PostThread(h.ctx, c.ID, "can you merge it?", "answer"); !errors.As(err, &inv) {
 		t.Fatalf("post to a Done card's thread: %v", err)
 	}

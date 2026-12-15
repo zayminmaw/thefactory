@@ -16,6 +16,7 @@ import (
 	"thefactory/internal/board"
 	"thefactory/internal/ci"
 	"thefactory/internal/config"
+	"thefactory/internal/gitd"
 	"thefactory/internal/gitx"
 	"thefactory/internal/memory"
 	"thefactory/internal/preview"
@@ -1363,22 +1364,18 @@ func (e *Engine) pushCard(ctx context.Context, c *store.Card, p *store.Project, 
 	e.Previews.Stop(previewKey("card", c.ID))
 	c.PreviewPort = 0
 	c.Branch = branch
-	if isGitHub(wp.Upstream) {
+	if remoteKind(p) == "github" {
 		e.openPR(ctx, c, p, fmt.Sprintf("Pushed %s (%s) to %s.", branch, short(sha), wp.Upstream))
 		return e.move(ctx, c, board.Done, "git", reason)
 	}
-	var msg, noMerge string
+	msg := fmt.Sprintf("Pushed %s (%s) to %s. Open and merge the pull request yourself.", branch, short(sha), wp.Upstream)
 	if p.RepoURL == "" {
 		// A project added from the source folder pushes into that local
 		// checkout, never to its remote: the user publishes it from there.
 		msg = fmt.Sprintf("Pushed %s (%s) into your local checkout (%s), not to its remote. To open a pull request, run `git push origin %s` in that checkout. After merging, update main in the checkout (merge locally, or `git pull` after merging on the remote) so the factory sees the merge.", branch, short(sha), wp.Upstream, branch)
-		noMerge = "this project pushes to a local folder, so the factory cannot open or merge a pull request. Connect the GitHub remote in Project setup › Remote."
-	} else {
-		msg = fmt.Sprintf("Pushed %s (%s) to %s. Open and merge the pull request yourself.", branch, short(sha), wp.Upstream)
-		noMerge = "the factory merges only on GitHub, so nothing was merged."
 	}
 	if why := autoMergeReason(p, c); why != "" {
-		msg += "\n" + upperFirst(why) + " is on, but " + noMerge
+		msg += "\n" + upperFirst(why) + " is on, but nothing was merged: " + cantMerge(remoteKind(p), gitd.TokenStatus{}) + "."
 	}
 	e.note(ctx, c.ID, "system", "note", msg)
 	return e.move(ctx, c, board.Done, "git", reason)

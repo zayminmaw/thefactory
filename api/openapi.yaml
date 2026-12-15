@@ -973,7 +973,7 @@ components:
         error: { type: string, description: "Why the stored token does not work" }
     RemoteView:
       type: object
-      required: [upstream, kind, source_path, origin_url, connect_url, token]
+      required: [upstream, kind, source_path, origin_url, connect_url, token, can_merge, cant_merge]
       properties:
         upstream: { type: string }
         kind: { type: string, enum: [folder, github, other] }
@@ -981,6 +981,8 @@ components:
         origin_url: { type: string, description: "The source folder's origin, from its .git/config" }
         connect_url: { type: string, description: "origin as an HTTPS URL to connect, when it is on GitHub" }
         token: { $ref: "#/components/schemas/TokenStatus" }
+        can_merge: { type: boolean, description: "The factory can open and merge pull requests here (GitHub remote and a working token)" }
+        cant_merge: { type: string, description: "Why it cannot, when can_merge is false" }
     RemoteCheck:
       type: object
       required: [repo, default_branch, can_push, detail]

@@ -490,6 +490,30 @@ type ProjectPatch struct {
 	DarkFactory  *bool   `json:"dark_factory"`
 }
 
+// checkMergeSwitches refuses to turn auto-merge or dark factory mode on
+// while the factory cannot merge: on, they would skip approvals and still
+// merge nothing. Turning them off, or leaving them on, is always allowed.
+func (e *Engine) checkMergeSwitches(ctx context.Context, id int64, pp ProjectPatch) error {
+	on := func(b *bool) bool { return b != nil && *b }
+	if !on(pp.AutoMergeLow) && !on(pp.DarkFactory) {
+		return nil
+	}
+	p, err := e.Store.GetProject(ctx, id)
+	if err != nil {
+		return err
+	}
+	if (!on(pp.AutoMergeLow) || p.Settings.AutoMergeLow) && (!on(pp.DarkFactory) || p.Settings.DarkFactory) {
+		return nil
+	}
+	if pp.RepoURL != nil {
+		p.RepoURL = *pp.RepoURL
+	}
+	if why := e.mergeBlocker(ctx, p); why != "" {
+		return invalid("the factory cannot merge yet: %s", why)
+	}
+	return nil
+}
+
 // PatchProject updates the few project fields a human may change.
 func (e *Engine) PatchProject(ctx context.Context, id int64, pp ProjectPatch) (*store.Project, error) {
 	if d := pp.DefaultBranch; d != nil && (!branchNameRe.MatchString(*d) || strings.Contains(*d, "..")) {
@@ -514,6 +538,9 @@ func (e *Engine) PatchProject(ctx context.Context, id int64, pp ProjectPatch) (*
 			}
 		}
 		pp.RepoURL = &u
+	}
+	if err := e.checkMergeSwitches(ctx, id, pp); err != nil {
+		return nil, err
 	}
 	var turnedDark bool
 	p, err := e.updateProject(ctx, id, func(p *store.Project) {

@@ -30,6 +30,8 @@ type RemoteView struct {
 	OriginURL  string           `json:"origin_url"`  // the folder's origin, read from its .git/config
 	ConnectURL string           `json:"connect_url"` // origin as the HTTPS URL to connect, when it is on GitHub
 	Token      gitd.TokenStatus `json:"token"`
+	CanMerge   bool             `json:"can_merge"`  // the factory can open and merge PRs here
+	CantMerge  string           `json:"cant_merge"` // why it cannot, when CanMerge is false
 }
 
 // Remote describes the project's remote.
@@ -38,13 +40,7 @@ func (e *Engine) Remote(ctx context.Context, projectID int64) (*RemoteView, erro
 	if err != nil {
 		return nil, err
 	}
-	v := &RemoteView{Upstream: e.wsProject(p).Upstream, SourcePath: p.SourcePath, Kind: "other"}
-	switch {
-	case p.RepoURL == "":
-		v.Kind = "folder"
-	case isGitHub(p.RepoURL):
-		v.Kind = "github"
-	}
+	v := &RemoteView{Upstream: e.wsProject(p).Upstream, SourcePath: p.SourcePath, Kind: remoteKind(p)}
 	if p.SourcePath != "" {
 		v.OriginURL = originURL(p.SourcePath)
 		if isGitHub(v.OriginURL) {
@@ -55,7 +51,51 @@ func (e *Engine) Remote(ctx context.Context, projectID int64) (*RemoteView, erro
 	if err != nil {
 		v.Token.Error = err.Error()
 	}
+	v.CantMerge = cantMerge(v.Kind, v.Token)
+	v.CanMerge = v.CantMerge == ""
 	return v, nil
+}
+
+// remoteKind is where a project pushes: its source folder, GitHub, or
+// another remote.
+func remoteKind(p *store.Project) string {
+	switch {
+	case p.RepoURL == "":
+		return "folder"
+	case isGitHub(p.RepoURL):
+		return "github"
+	}
+	return "other"
+}
+
+// cantMerge says why the factory cannot open and merge pull requests for a
+// remote of this kind with this token; "" means it can. Auto-merge and dark
+// factory mode need it (docs/github.md).
+func cantMerge(kind string, tok gitd.TokenStatus) string {
+	switch {
+	case kind == "folder":
+		return "this project pushes to its local folder: connect the GitHub remote in Project setup › Remote"
+	case kind != "github":
+		return "the factory merges only on GitHub"
+	case !tok.Set:
+		return "there is no GitHub token: add one on Agents and settings"
+	case tok.Error != "":
+		return "the GitHub token does not work (" + tok.Error + "): replace it on Agents and settings"
+	}
+	return ""
+}
+
+// mergeBlocker is cantMerge for a project, reading the token's state from gitd.
+func (e *Engine) mergeBlocker(ctx context.Context, p *store.Project) string {
+	kind := remoteKind(p)
+	if kind != "github" {
+		return cantMerge(kind, gitd.TokenStatus{})
+	}
+	tok, err := e.Pusher.TokenStatus(ctx)
+	if err != nil {
+		tok.Error = err.Error()
+	}
+	return cantMerge(kind, tok)
 }
 
 func isGitHub(u string) bool { _, _, ok := gitd.ParseGitHub(u); return ok }
@@ -408,7 +448,7 @@ func (e *Engine) mergeBlocked(ctx context.Context, c *store.Card, why string) er
 // merge watcher reads; the caller then checks git.
 func (e *Engine) prMerged(ctx context.Context, p *store.Project, c *store.Card) bool {
 	up := e.wsProject(p).Upstream
-	if c.PRNumber == 0 || c.AutoMerge || !isGitHub(up) {
+	if c.PRNumber == 0 || c.AutoMerge || remoteKind(p) != "github" {
 		return false
 	}
 	pr, err := e.Pusher.GetPR(ctx, up, c.PRNumber, false)
