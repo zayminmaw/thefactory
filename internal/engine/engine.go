@@ -181,6 +181,15 @@ func (e *Engine) goBG(fn func()) error {
 
 // ---- publishing
 
+// saveCard saves and publishes a card; the caller holds its lock.
+func (e *Engine) saveCard(ctx context.Context, c *store.Card) error {
+	if err := e.Store.UpdateCard(ctx, c); err != nil {
+		return err
+	}
+	e.publishCard(c)
+	return nil
+}
+
 func (e *Engine) publishCard(c *store.Card) {
 	e.Bus.Publish(bus.Event{Type: "card.updated", ProjectID: c.ProjectID, Data: c})
 }

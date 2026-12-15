@@ -1,5 +1,6 @@
 ---
 name: factory-librarian
+disable-model-invocation: true
 description: thefactory pipeline role (Librarian). Use only inside a thefactory run that invokes /factory-librarian or $factory-librarian with a context pack at .factory/run/<run-id>/context.md. Turns repeated agent mistakes into the smallest durable edit to .factory/memory/, .factory/skills/, CLAUDE.md or AGENTS.md, for a human to approve.
 ---
 <!--

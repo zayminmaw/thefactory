@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, unwrap } from "./client";
-import type { Gate, GateDecision } from "./types";
+import type { Card, CardPatch, Gate, GateDecision, Project, ProjectPatch } from "./types";
 
 /** Query keys. live/stream.ts writes into these from SSE events. */
 export const qk = {
@@ -26,6 +26,10 @@ export const qk = {
   runKitLog: (projectId: number, service: string) => ["runKitLog", projectId, service] as const,
   idea: (id: number) => ["idea", id] as const,
   attachments: (cardId: number) => ["attachments", cardId] as const,
+  remoteAll: ["remote"] as const,
+  remote: (projectId: number) => ["remote", projectId] as const,
+  cardPR: (cardId: number) => ["cardPR", cardId] as const,
+  githubToken: ["githubToken"] as const,
 };
 
 const id = (n: number) => ({ params: { path: { id: n } } });
@@ -211,7 +215,54 @@ export function useDecideGate<V extends DecideGateVars = DecideGateVars>(opts?: 
   });
 }
 
+/** PATCH a project and put the result in the cached project list; setup refetches, and remote too when repo_url changed. */
+export function usePatchProject(projectId: number, opts?: { onSuccess?: (p: Project, body: ProjectPatch) => void }) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ProjectPatch) => unwrap(api.PATCH("/api/projects/{id}", { params: { path: { id: projectId } }, body })),
+    onSuccess: (proj, body) => {
+      qc.setQueryData<Project[]>(qk.projects, (l) => l?.map((x) => (x.id === proj.id ? proj : x)));
+      qc.invalidateQueries({ queryKey: qk.setup(projectId) });
+      // The remote view reads gitd; only a new remote changes it.
+      if (body.repo_url !== undefined) qc.invalidateQueries({ queryKey: qk.remote(projectId) });
+      opts?.onSuccess?.(proj, body);
+    },
+  });
+}
+
+/** PATCH a card and put the result in the card and card-list caches. */
+export function usePatchCard(opts?: { onSuccess?: (c: Card) => void }) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, body }: { id: number; body: CardPatch }) =>
+      unwrap(api.PATCH("/api/cards/{id}", { params: { path: { id } }, body })),
+    onSuccess: (c) => {
+      qc.setQueryData(qk.card(c.id), c);
+      qc.setQueryData<Card[]>(qk.cards(c.project_id), (l) => l?.map((x) => (x.id === c.id ? c : x)));
+      opts?.onSuccess?.(c);
+    },
+  });
+}
+
 /** A card's images, oldest first. */
 export function useCardAttachments(cardId: number) {
   return useQuery({ queryKey: qk.attachments(cardId), queryFn: () => unwrap(api.GET("/api/cards/{id}/attachments", id(cardId))) });
+}
+
+/** Where the project pushes, its folder's origin and the GitHub token's state (docs/github.md). */
+export function useRemote(projectId: number) {
+  return useQuery({ queryKey: qk.remote(projectId), queryFn: () => unwrap(api.GET("/api/projects/{id}/remote", id(projectId))) });
+}
+
+/** The pre-filled "open a pull request" link for a pushed card the factory opened no PR for. Keyed on the pushed commit. */
+export function useCardPR(cardId: number, pushedSHA: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...qk.cardPR(cardId), pushedSHA],
+    enabled,
+    queryFn: () => unwrap(api.GET("/api/cards/{id}/pr", id(cardId))),
+  });
+}
+
+export function useGitHubToken() {
+  return useQuery({ queryKey: qk.githubToken, queryFn: () => unwrap(api.GET("/api/github/token")) });
 }

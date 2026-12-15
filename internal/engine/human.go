@@ -172,10 +172,9 @@ func (e *Engine) MoveCard(ctx context.Context, id int64, to string, position *fl
 	}
 	switch kind {
 	case board.MoveReorder:
-		if err := e.Store.UpdateCard(ctx, c); err != nil {
+		if err := e.saveCard(ctx, c); err != nil {
 			return nil, err
 		}
-		e.publishCard(c)
 	case board.MoveRequestReady:
 		c.SpecRequested = true
 		if err := e.Store.UpdateCard(ctx, c); err != nil {
@@ -226,10 +225,22 @@ func (e *Engine) DeleteCard(ctx context.Context, id int64) error {
 }
 
 // PostThread adds a human message. An answer to an open spec gate re-runs
-// the Spec Checker.
+// the Spec Checker. A Done card's thread is closed unless a gate is open on
+// it: no agent reads it again.
 func (e *Engine) PostThread(ctx context.Context, cardID int64, body, kind string) (*store.ThreadMessage, error) {
 	if strings.TrimSpace(body) == "" {
 		return nil, invalid("empty message")
+	}
+	c, err := e.Store.GetCard(ctx, cardID)
+	if err != nil {
+		return nil, err
+	}
+	if c.Column == board.Done {
+		if _, err := e.Store.OpenGateForCard(ctx, cardID); errors.Is(err, store.ErrNotFound) {
+			return nil, invalid("card is done: no agent reads its thread; open a new card for follow-up work")
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	if kind == "" {
 		kind = "answer"
@@ -238,7 +249,7 @@ func (e *Engine) PostThread(ctx context.Context, cardID int64, body, kind string
 	if err := e.Store.AddThreadMessage(ctx, m); err != nil {
 		return nil, err
 	}
-	e.Bus.Publish(bus.Event{Type: "thread.message", ProjectID: e.cardProject(ctx, cardID), Data: m})
+	e.Bus.Publish(bus.Event{Type: "thread.message", ProjectID: c.ProjectID, Data: m})
 	return m, nil
 }
 
@@ -356,6 +367,7 @@ type GateDecision struct {
 //	escalation:       approve (retry with hint) | approve action=take_over | reject (close)
 //	memory_proposal:  approve (push branch) | reject action=revise (re-run with note) | reject (close)
 //	setup_approval:   approve (push setup branch) | reject (close)
+//	merge_blocked:    approve (back to Done; the factory tries the merge again) | reject (back to Done; the human merges)
 func (e *Engine) Decide(ctx context.Context, gateID int64, approve bool, d GateDecision) (*store.Gate, error) {
 	g, err := e.Store.GetGate(ctx, gateID)
 	if err != nil {
@@ -390,18 +402,11 @@ func (e *Engine) Decide(ctx context.Context, gateID int64, approve bool, d GateD
 		e.Previews.Stop(previewKey("card", c.ID))
 		return e.move(ctx, c, board.Done, "human", label)
 	}
-	retry := func(col string) error {
-		c.Hint = d.Note
-		if col == board.Building {
-			c.ReviewRound, c.StageAttempt = 0, 0
-		}
-		return e.move(ctx, c, col, "human", g.Kind+": retry")
-	}
+	retry := func(col string) error { return e.retryWithHint(ctx, c, col, "human", d.Note, g.Kind+": retry") }
 	switch g.Kind {
 	case "spec_questions":
 		if approve {
-			c.SpecRequested = true
-			err = e.move(ctx, c, board.ToDo, "human", "answered; re-checking spec")
+			err = e.recheckSpec(ctx, c, "human", "answered; re-checking spec")
 		} else {
 			c.SpecRequested = false
 			err = e.move(ctx, c, board.ToDo, "human", "returned to To do for edits")
@@ -450,6 +455,13 @@ func (e *Engine) Decide(ctx context.Context, gateID int64, approve bool, d GateD
 		default:
 			err = closeCard("rejected")
 		}
+	case "merge_blocked":
+		c.MergeWaitSince, c.AutoMerge = 0, approve
+		reason := "merge taken over by you"
+		if approve {
+			reason = "merge: try again"
+		}
+		err = e.move(ctx, c, board.Done, "human", reason)
 	case "setup_approval":
 		if approve {
 			err = e.approveSetup(ctx, c, p)
@@ -489,4 +501,22 @@ func (e *Engine) closeGatesForCard(ctx context.Context, cardID int64, note strin
 	for _, g := range closed {
 		e.publishGate(g)
 	}
+}
+
+// retryWithHint sends a card back to col with an answer as its hint; a
+// return to Building starts its review and stage counts over. The caller
+// holds the card lock.
+func (e *Engine) retryWithHint(ctx context.Context, c *store.Card, col, actor, hint, reason string) error {
+	c.Hint = hint
+	if col == board.Building {
+		c.ReviewRound, c.StageAttempt = 0, 0
+	}
+	return e.move(ctx, c, col, actor, reason)
+}
+
+// recheckSpec sends an answered card back to To do for another spec check.
+// The caller holds the card lock.
+func (e *Engine) recheckSpec(ctx context.Context, c *store.Card, actor, reason string) error {
+	c.SpecRequested = true
+	return e.move(ctx, c, board.ToDo, actor, reason)
 }

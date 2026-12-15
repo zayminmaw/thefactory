@@ -27,7 +27,7 @@ export function gateButtons(kind: GateKind): GateButton[] {
   switch (kind) {
     case "spec_questions":
       return [
-        b("Re-check", "approve", "", "Answer in the thread first; the Spec Checker runs again", { primary: true }),
+        b("Re-check", "approve", "", "Your note is the answer; the Spec Checker runs again with it", { primary: true, usesNote: true }),
         b("Back to To do", "reject", "", "Return the card to To do for edits", { usesNote: true }),
       ];
     case "plan_approval":
@@ -62,8 +62,13 @@ export function gateButtons(kind: GateKind): GateButton[] {
       ];
     case "setup_approval":
       return [
-        b("Approve setup", "approve", "", "Push the factory/setup branch", { primary: true }),
+        b("Approve setup", "approve", "", "Commit the setup files on this card's branch and push it", { primary: true }),
         b("Reject", "reject", "", "Close the setup proposal", { danger: true }),
+      ];
+    case "merge_blocked":
+      return [
+        b("Try merge again", "approve", "", "Fix the cause on GitHub first; the factory tries the merge again", { primary: true }),
+        b("I'll merge it", "reject", "", "Turn auto-merge off for this card; you merge the pull request on GitHub"),
       ];
     default:
       return [b("Approve", "approve", "", "Approve", { primary: true }), b("Reject", "reject", "", "Reject", { danger: true })];
@@ -91,6 +96,8 @@ export function gateEvidence(kind: GateKind): Evidence[] {
       return ["card", "diff"];
     case "setup_approval":
       return ["setup", "diff"];
+    case "merge_blocked":
+      return ["card", "diff", "ci", "review"];
     default:
       return ["card"];
   }
@@ -105,6 +112,7 @@ export const GATE_LABEL: Record<GateKind, string> = {
   memory_proposal: "Memory proposal",
   escalation: "Escalation",
   setup_approval: "Setup approval",
+  merge_blocked: "Merge blocked",
 };
 
 /**

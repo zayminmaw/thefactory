@@ -1,5 +1,6 @@
 ---
 name: factory-review
+disable-model-invocation: true
 description: thefactory pipeline role (Reviewer). Use only inside a thefactory run that invokes /factory-review or $factory-review with a context pack at .factory/run/<run-id>/context.md. Reviews one card branch against its acceptance criteria and returns a pass or fail verdict with severity-ranked findings.
 ---
 <!--
@@ -25,7 +26,7 @@ Every turn re-sends this whole session, so each extra turn costs more than the l
 - Put independent calls in one turn: read together the files you already know you need, and run independent searches together.
 - Read a file once. Read it again only if it changed.
 - Other `factory-*` skills belong to other roles. Read only this one and the support skills a step names.
-- The diff shows every changed line. A new file's whole content is already in it, unless the diff starts with `…[trimmed]`. Read from disk what the diff does not show: the code around each hunk, callers, tests, and files cut off by the trim.
+- The diff shows every changed line, so a new file's whole content is already in it. Two exceptions: a lockfile shows only its line counts (`… lockfile: …`), and when the diff is too long every file is cut to the same size and ends with a `… [N more lines of this file's diff cut to fit …]` note. Read from disk what the diff does not show: the code around each hunk, callers, tests, and the cut parts. Do not re-read what the diff already shows.
 
 ## Read first
 

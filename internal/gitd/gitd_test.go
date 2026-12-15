@@ -60,6 +60,10 @@ func TestSyncAndPushViaSocket(t *testing.T) {
 	if _, err := cl.Push(ctx, "demo", src, work, "main"); err == nil {
 		t.Fatal("pushing main must be refused")
 	}
+	// An error retrying cannot fix stays permanent across the socket.
+	if _, err := cl.GetPR(ctx, src, 1, true); err == nil || !IsPermanent(err) {
+		t.Fatalf("PR of a local path: %v (permanent %v)", err, IsPermanent(err))
+	}
 	// A hook planted in the working clone must not run during push.
 	os.WriteFile(filepath.Join(work, ".git", "hooks", "pre-push"), []byte("#!/bin/sh\ntouch "+filepath.Join(root, "pwned")+"\n"), 0o755)
 	os.WriteFile(filepath.Join(work, "c.txt"), []byte("c"), 0o644)

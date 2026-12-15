@@ -191,12 +191,35 @@ func (e *Engine) repoSummary(ctx context.Context, dir string) section {
 
 // askHuman posts questions to the thread and moves the card to Needs you.
 func (e *Engine) askHuman(ctx context.Context, cardID, gen int64, role, returnCol string, qs []string) error {
+	e.postQuestions(ctx, cardID, role, qs)
+	return e.toNeedsYou(ctx, cardID, gen, role, returnCol, qs)
+}
+
+// askOrAnswer is askHuman for the roles whose questions the Answerer may
+// take in dark factory mode (docs/github.md): Spec Checker, Test Author,
+// Implementer and Fixer.
+func (e *Engine) askOrAnswer(ctx context.Context, cardID, gen int64, role, returnCol string, qs []string) error {
+	e.postQuestions(ctx, cardID, role, qs)
+	handled, err := e.tryAnswerer(ctx, cardID, gen, role, returnCol, qs)
+	if err != nil {
+		return err
+	}
+	if handled {
+		return errHandled
+	}
+	return e.toNeedsYou(ctx, cardID, gen, role, returnCol, qs)
+}
+
+func (e *Engine) postQuestions(ctx context.Context, cardID int64, role string, qs []string) {
+	for _, q := range qs {
+		e.note(ctx, cardID, role, "question", q)
+	}
+}
+
+func (e *Engine) toNeedsYou(ctx context.Context, cardID, gen int64, role, returnCol string, qs []string) error {
 	kind := "escalation"
 	if role == RoleSpecChecker {
 		kind = "spec_questions"
-	}
-	for _, q := range qs {
-		e.note(ctx, cardID, role, "question", q)
 	}
 	return e.stop(ctx, cardID, gen, kind, returnCol, fmt.Sprintf("%s has %d question(s)", role, len(qs)), map[string]any{"questions": qs, "role": role})
 }
@@ -270,7 +293,7 @@ func (e *Engine) stageSpecCheck(ctx context.Context, cardID, gen int64) error {
 		if len(qs) == 0 {
 			qs = []string{out.Summary}
 		}
-		return e.askHuman(ctx, cardID, gen, RoleSpecChecker, board.ToDo, qs)
+		return e.askOrAnswer(ctx, cardID, gen, RoleSpecChecker, board.ToDo, qs)
 	}
 	return e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
 		c.SpecRequested = false
@@ -419,7 +442,10 @@ func (e *Engine) stagePlanning(ctx context.Context, cardID, gen int64) error {
 		}
 	}
 	if tier == board.TierHigh {
-		return e.stop(ctx, cardID, gen, "plan_approval", board.Building, "high-risk plan needs approval", map[string]any{"tier": tier})
+		if !se.proj.Settings.DarkFactory {
+			return e.stop(ctx, cardID, gen, "plan_approval", board.Building, "high-risk plan needs approval", map[string]any{"tier": tier})
+		}
+		e.note(ctx, cardID, "system", "note", "Dark factory mode: the high-risk plan was not sent to you for approval.")
 	}
 	return e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
 		return e.advance(ctx, p, c, board.Building, RolePlanner, "plan ready ("+tier+" risk)")
@@ -486,7 +512,7 @@ func (e *Engine) runTestAuthor(ctx context.Context, se *stageEnv, gen int64, pla
 			return err
 		}
 		if len(res.Questions) > 0 {
-			return e.askHuman(ctx, se.card.ID, gen, RoleTestAuthor, board.Planning, res.Questions)
+			return e.askOrAnswer(ctx, se.card.ID, gen, RoleTestAuthor, board.Planning, res.Questions)
 		}
 		if _, err := gitx.CommitAll(ctx, e.Runner, dir, fmt.Sprintf("%s: contract tests", key)); err != nil {
 			return fmt.Errorf("commit contract tests: %w", err)
@@ -755,7 +781,7 @@ func (e *Engine) stageBuilding(ctx context.Context, cardID, gen int64) error {
 		e.Store.AddCardNote(ctx, cardID, res.RunID, out.NotesForFixer)
 	}
 	if len(res.Questions) > 0 {
-		return e.askHuman(ctx, cardID, gen, RoleImplementer, board.Building, res.Questions)
+		return e.askOrAnswer(ctx, cardID, gen, RoleImplementer, board.Building, res.Questions)
 	}
 	if _, err := gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: %s", se.card.Key, se.card.Title)); err != nil {
 		return e.guardStop(ctx, cardID, gen, board.Building, fmt.Errorf("commit the Implementer's work: %w", err))
@@ -828,7 +854,7 @@ func (e *Engine) ciAndFix(ctx context.Context, se *stageEnv, gen int64, fast boo
 		sections := []section{
 			{Title: "CI failure (trimmed)", Body: "```text\n" + res.TrimmedLog(8000) + "\n```"},
 			plan,
-			{Title: "Diff vs base (trimmed)", Body: "```diff\n" + ci.Tail(diff, 20000) + "\n```"},
+			{Title: "Diff vs base (trimmed)", Body: "```diff\n" + packDiff(diff, 20000) + "\n```"},
 			{Title: "Implementer's notes for you", Body: strings.Join(notes, "\n\n"), Data: true},
 			locked,
 		}
@@ -843,7 +869,7 @@ func (e *Engine) ciAndFix(ctx context.Context, se *stageEnv, gen int64, fast boo
 		var fo fixOut
 		ar.decode(&fo)
 		if len(ar.Questions) > 0 {
-			return e.askHuman(ctx, se.card.ID, gen, RoleFixer, col, ar.Questions)
+			return e.askOrAnswer(ctx, se.card.ID, gen, RoleFixer, col, ar.Questions)
 		}
 		tries = append(tries, fmt.Sprintf("- Try %d: %s (root cause: %s)", try, fo.Summary, fo.RootCause))
 		if _, err := gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: fix CI (try %d)", se.card.Key, try)); err != nil {
@@ -936,7 +962,7 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 	// Reviewer independence: card, AC, plan, diff and CI summary only.
 	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleReviewer, Dir: se.wt, BashAllow: allow,
 		Prompt: "Review this change against the card and its acceptance criteria. Be skeptical; you did not write it.",
-		Sections: []section{plan, {Title: "Diff vs base", Body: "```diff\n" + ci.Tail(diff, 60000) + "\n```", Data: true},
+		Sections: []section{plan, {Title: "Diff vs base", Body: "```diff\n" + packDiff(diff, 60000) + "\n```", Data: true},
 			{Title: "CI summary", Body: "```text\n" + ciSummary + "\n```"}, e.memorySection(se.wt, cardText(se.card))}})
 	if err != nil {
 		return err
@@ -1092,6 +1118,10 @@ func (e *Engine) stageVerifying(ctx context.Context, cardID, gen int64) error {
 		if c.RiskTier == board.TierLow {
 			return e.pushCard(ctx, c, p, "auto-push (low risk)")
 		}
+		if p.Settings.DarkFactory {
+			e.note(ctx, c.ID, "system", "note", "Dark factory mode: the "+c.RiskTier+"-risk change was pushed without your approval.")
+			return e.pushCard(ctx, c, p, "auto-push (dark factory)")
+		}
 		return e.escalate(ctx, c, "push_approval", board.Done, c.RiskTier+"-risk change ready to push", map[string]any{"tier": c.RiskTier, "preview_port": c.PreviewPort})
 	})
 }
@@ -1216,7 +1246,7 @@ func (e *Engine) release(ctx context.Context, se *stageEnv) error {
 	}
 	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleRelease, Dir: se.wt,
 		Prompt:   "Write one changelog entry (Keep a Changelog style) for this change.",
-		Sections: []section{{Title: "Diff vs base (trimmed)", Body: "```diff\n" + ci.Tail(diff, 15000) + "\n```", Data: true}}})
+		Sections: []section{{Title: "Diff vs base (trimmed)", Body: "```diff\n" + packDiff(diff, 15000) + "\n```", Data: true}}})
 	if err != nil {
 		return err
 	}
@@ -1324,14 +1354,33 @@ func AddChangelogEntry(doc, category, entry string) string {
 // Caller holds the card lock.
 func (e *Engine) pushCard(ctx context.Context, c *store.Card, p *store.Project, reason string) error {
 	wp := e.wsProject(p)
-	sha, err := e.Pusher.Push(ctx, p.Name, wp.Upstream, e.WS.RepoPath(p.Name), workspace.Branch(c.Key))
+	branch := workspace.Branch(c.Key)
+	sha, err := e.Pusher.Push(ctx, p.Name, wp.Upstream, e.WS.RepoPath(p.Name), branch)
 	if err != nil {
 		return errors.Join(err, e.escalate(ctx, c, "escalation", board.Verifying, "push failed: "+err.Error(), nil))
 	}
 	c.PushedSHA = sha
 	e.Previews.Stop(previewKey("card", c.ID))
 	c.PreviewPort = 0
-	e.note(ctx, c.ID, "system", "note", fmt.Sprintf("Pushed %s (%s) to %s. Open and merge the pull request yourself.", workspace.Branch(c.Key), sha[:min(12, len(sha))], wp.Upstream))
+	c.Branch = branch
+	if isGitHub(wp.Upstream) {
+		e.openPR(ctx, c, p, fmt.Sprintf("Pushed %s (%s) to %s.", branch, short(sha), wp.Upstream))
+		return e.move(ctx, c, board.Done, "git", reason)
+	}
+	var msg, noMerge string
+	if p.RepoURL == "" {
+		// A project added from the source folder pushes into that local
+		// checkout, never to its remote: the user publishes it from there.
+		msg = fmt.Sprintf("Pushed %s (%s) into your local checkout (%s), not to its remote. To open a pull request, run `git push origin %s` in that checkout. After merging, update main in the checkout (merge locally, or `git pull` after merging on the remote) so the factory sees the merge.", branch, short(sha), wp.Upstream, branch)
+		noMerge = "this project pushes to a local folder, so the factory cannot open or merge a pull request. Connect the GitHub remote in Project setup › Remote."
+	} else {
+		msg = fmt.Sprintf("Pushed %s (%s) to %s. Open and merge the pull request yourself.", branch, short(sha), wp.Upstream)
+		noMerge = "the factory merges only on GitHub, so nothing was merged."
+	}
+	if why := autoMergeReason(p, c); why != "" {
+		msg += "\n" + upperFirst(why) + " is on, but " + noMerge
+	}
+	e.note(ctx, c.ID, "system", "note", msg)
 	return e.move(ctx, c, board.Done, "git", reason)
 }
 

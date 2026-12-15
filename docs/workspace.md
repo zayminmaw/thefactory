@@ -5,14 +5,14 @@
 The factory never works in the user's checkout. It keeps its own clone in a Docker volume and treats the user's repo as `origin`:
 
 - **Repo with a remote (GitHub or any git host)**: git clone it, then git push each card branch to origin. The user opens and merges the PR on their host.
-- **Local-only repo**: bind-mount it at `/mnt/source/<name>` (compose mounts `FACTORY_SOURCE`, default `./sources`, at `/mnt/source`), clone from that path, and push card branches (`factory/<card-id>`) back into it. Git refuses a push only to the branch checked out in a non-bare repo, and the factory never pushes to that branch. The user reviews and merges the card branch locally.
+- **Local-only repo**: bind-mount it at `/mnt/source/<name>` (compose mounts `FACTORY_SOURCE`, default `./sources`, at `/mnt/source`), clone from that path, and push card branches (`factory/<card-id>`) back into it. Git refuses a push only to the branch checked out in a non-bare repo, and the factory never pushes to that branch. The user reviews and merges the card branch locally. The factory never pushes to the checkout's own remote unless the user connects the project to GitHub (Project setup › Remote, see [GitHub](github.md#connecting-a-project-to-github)). Until then the card's push note says so: it gives the `git push origin factory/<card-id>` command for opening a pull request, and tells the user to update main in the checkout after merging so the merge check sees it.
 
 Why: git worktrees store absolute paths. Worktrees made inside the container but registered in the host checkout would point at paths that do not exist on the host. A private clone avoids that and keeps agents away from the user's uncommitted work.
 
 ## Per-card worktree
 
 ```
-/data/projects/<project>/repo                    # factory clone (main worktree)
+/data/projects/<project>/repo                    # factory clone (main worktree), skills linked too
 /data/projects/<project>/worktrees/<card-id>/    # one per card, branch factory/<card-id>
     .claude/skills/factory-*  -> /opt/factory/factory-skills/*   (symlinks)
     .agents/skills/factory-*  -> /opt/factory/factory-skills/*   (symlinks)
@@ -23,11 +23,14 @@ Lifecycle hooks, as in Symphony: `after_create` (install dependencies, e.g. `pnp
 
 ## Skills injection
 
-Your plan (link `factory-skills/` into `.claude/skills/`) works, with three additions:
+Your plan (link `factory-skills/` into `.claude/skills/`) works, with four additions:
 
 1. **Link into two folders.** Claude Code reads `.claude/skills/`. Codex reads `.agents/skills/` from the working directory up to the repo root. Both follow symlinks ([Claude skills docs](https://code.claude.com/docs/en/skills), [Codex skills docs](https://learn.chatgpt.com/docs/build-skills)).
 2. **Hide the links from git.** Add `.claude/skills/factory-*`, `.agents/skills/factory-*` and `.factory/run/` to the clone's `.git/info/exclude`. That file is shared by all worktrees, so it is written once per project. The user's `.gitignore` is never changed.
 3. **Prefix every factory skill `factory-`.** This avoids name clashes with the repo's own skills, which still load alongside.
+4. **Keep every factory skill out of the model's skill list.** Each `SKILL.md` sets `disable-model-invocation: true`. The factory starts a role with `/factory-<role>` in the prompt, which still works, and support skills are read by path. A listed description would be re-sent on every model call of every run, about 2.8k tokens for the role skills alone. A test checks the flag on every shipped skill; a project override in `.factory/skills/` should keep it.
+
+The clone at `repo/` gets the same links on every sync, because the Spec Checker, the Answerer, onboarding and the ticket writer run there before a card has a worktree. Without them those roles ran without their skills.
 
 Use **symlinks, not copies**. `/opt/factory/factory-skills` is part of the image and read-only, so an agent cannot edit the factory's skills. A project can override a factory skill by adding `.factory/skills/factory-<name>/`; the workspace manager links the override instead.
 

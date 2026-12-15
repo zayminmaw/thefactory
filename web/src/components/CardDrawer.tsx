@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
 import { api, unwrap } from "../api/client";
@@ -14,6 +14,7 @@ import { CardImages } from "./Attachments";
 import { CardEditor } from "./CardEditor";
 import { CiPanel, DiffPanel, PlanPanel, PlaywrightPanel, previewUrl, ReviewPanel, ThreadPanel } from "./Evidence";
 import { IconAlert, IconArrowRight, IconBranch, IconExternal, IconMore, IconX } from "./icons";
+import { CardPRLink } from "./GitHub";
 import { Markdown } from "./Markdown";
 import { RunLog } from "./RunLog";
 import { useToast } from "./Toast";
@@ -90,7 +91,7 @@ export function CardDrawer({ cardId, allCards, onClose }: { cardId: number; allC
               ) : (
                 <Overview card={card} allCards={allCards} onEdit={() => setEditing(true)} onShowRuns={() => setTab("runs")} />
               ))}
-            {tab === "thread" && <ThreadPanel cardId={card.id} />}
+            {tab === "thread" && <ThreadPanel cardId={card.id} closed={card.column === "done" && !gate} />}
             {tab === "plan" && <PlanPanel cardId={card.id} gate={gate} />}
             {tab === "changes" && <DiffPanel cardId={card.id} />}
             {tab === "checks" && <ChecksTab cardId={card.id} />}
@@ -223,6 +224,7 @@ function Overview({ card, allCards, onEdit, onShowRuns }: { card: Card; allCards
                 <span className="text-ink-faint">not created yet</span>
               ),
             ],
+            ...(card.pushed_sha ? ([["Pull request", <CardPRLink card={card} />]] as [string, ReactNode][]) : []),
             [
               "Blocked by",
               card.blocked_by?.length ? (

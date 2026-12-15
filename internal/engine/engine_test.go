@@ -41,6 +41,11 @@ func git(t *testing.T, dir string, args ...string) string {
 }
 
 func newHarness(t *testing.T, handler func(backend.RunSpec) *backend.Result) *harness {
+	return newHarnessWith(t, handler, nil)
+}
+
+// newHarnessWith wraps the git service, for tests that fake GitHub.
+func newHarnessWith(t *testing.T, handler func(backend.RunSpec) *backend.Result, wrap func(*gitd.Service, string) gitd.Pusher) *harness {
 	root := t.TempDir()
 	src := filepath.Join(root, "src")
 	os.MkdirAll(src, 0o755)
@@ -67,7 +72,11 @@ func newHarness(t *testing.T, handler func(backend.RunSpec) *backend.Result) *ha
 	s.DataDir = filepath.Join(root, "data")
 	s.SkillsDir = skills
 	rn := &sandbox.Runner{}
-	pusher := &gitd.Service{Dir: filepath.Join(s.DataDir, "gitd")}
+	svc := &gitd.Service{Dir: filepath.Join(s.DataDir, "gitd")}
+	var pusher gitd.Pusher = svc
+	if wrap != nil {
+		pusher = wrap(svc, src)
+	}
 	ws := &workspace.Manager{DataDir: s.DataDir, SkillsDir: skills, Run: rn, Git: pusher}
 	backs := map[string]backend.Backend{
 		"claude": &backend.Fake{BackendName: "claude", Handler: handler},

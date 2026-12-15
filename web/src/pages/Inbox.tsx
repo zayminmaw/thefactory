@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
-import { useCard, useCards, useDecideGate, useGates, useSetup, type DecideGateVars } from "../api/queries";
+import { useCard, useCards, useDecideGate, useGates, usePatchCard, useSetup, type DecideGateVars } from "../api/queries";
 import type { Card, Gate, GateKind } from "../api/types";
 import { TierBadge } from "../components/Badges";
 import { CiPanel, DiffPanel, PlanPanel, PlaywrightPanel, PreviewPanel, ReviewPanel, ThreadPanel } from "../components/Evidence";
@@ -21,6 +21,7 @@ const GATE_TONE: Record<GateKind, Tone> = {
   memory_proposal: "info",
   escalation: "err",
   setup_approval: "accent",
+  merge_blocked: "warn",
 };
 
 export function Inbox() {
@@ -113,19 +114,33 @@ function GateDetail({ gate, listed, approveRef }: { gate: Gate; listed?: Card; a
   const decide = useDecideGate<DecideGateVars & { label: string }>({
     onSuccess: (_g, { label }) => toast(`${label}: done`, "ok"),
   });
-  const decideWith = (b: GateButton) =>
+  // Spec questions can grant the card protected paths before the re-check.
+  // Only the human grants it; no agent can.
+  const [allowProtected, setAllowProtected] = useState(false);
+  const grant = usePatchCard();
+  const decideWith = async (b: GateButton) => {
+    if (offerGrant && allowProtected && b.decision === "approve" && c) {
+      try {
+        await grant.mutateAsync({ id: c.id, body: { allow_protected: true } });
+      } catch {
+        return; // the mutation cache toasts the error
+      }
+    }
     decide.mutate({ id: gate.id, approve: b.decision === "approve", action: b.action, note, label: b.label });
+  };
 
   // `a` approves with the gate's primary action.
   useLayoutEffect(() => {
     const primary = buttons.find((b) => b.primary);
-    approveRef.current = () => primary && !decide.isPending && decideWith(primary);
+    approveRef.current = () => primary && !busy && decideWith(primary);
     return () => {
       approveRef.current = null;
     };
   });
 
   const c = listed ?? fetched.data;
+  const offerGrant = gate.kind === "spec_questions" && c !== undefined && !c.allow_protected;
+  const busy = decide.isPending || grant.isPending;
   const noteUsed = buttons.some((b) => b.usesNote);
   const heading = c?.title ?? gateHeadline(gate.summary);
   return (
@@ -167,13 +182,19 @@ function GateDetail({ gate, listed, approveRef }: { gate: Gate; listed?: Card; a
               variant={b.primary ? "primary" : b.danger ? "danger-ghost" : "secondary"}
               size="md"
               title={b.hint + (b.usesNote ? " (uses the note)" : "")}
-              disabled={decide.isPending}
+              disabled={busy}
               onClick={() => decideWith(b)}
             >
               {b.label}
               {b.primary && <kbd className="border-white/30 bg-white/15 text-current">a</kbd>}
             </Button>
           ))}
+          {offerGrant && (
+            <label className="ml-1 flex items-center gap-2 text-[13px]" title="Lets this card edit .factory/ and CI config (protected_paths). Applied when you re-check.">
+              <input type="checkbox" checked={allowProtected} onChange={(e) => setAllowProtected(e.target.checked)} />
+              Allow protected paths
+            </label>
+          )}
         </div>
         <ul className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-faint">
           {buttons.map((b) => (

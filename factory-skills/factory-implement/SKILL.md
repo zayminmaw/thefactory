@@ -1,5 +1,6 @@
 ---
 name: factory-implement
+disable-model-invocation: true
 description: thefactory pipeline role (Implementer). Use only inside a thefactory run that invokes /factory-implement or $factory-implement with a context pack at .factory/run/<run-id>/context.md. Implements one card on its factory/<card-id> branch by following the plan, and commits the work. Also resolves rebase conflicts when the run asks for it.
 ---
 <!--

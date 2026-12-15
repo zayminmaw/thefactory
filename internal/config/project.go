@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -119,6 +120,8 @@ type Roles struct {
 	Librarian    Role `yaml:"librarian" json:"librarian"`
 	Release      Role `yaml:"release" json:"release"`
 	TicketWriter Role `yaml:"ticket_writer" json:"ticket_writer"`
+	// Answerer answers agents' questions in dark factory mode (docs/github.md).
+	Answerer Role `yaml:"answerer" json:"answerer"`
 }
 
 // ByName maps each role's factory.yaml key to the role, so defaulting,
@@ -128,6 +131,7 @@ func (r *Roles) ByName() map[string]*Role {
 		"spec_checker": &r.SpecChecker, "planner": &r.Planner, "implementer": &r.Implementer,
 		"fixer": &r.Fixer, "reviewer": &r.Reviewer, "test_author": &r.TestAuthor,
 		"librarian": &r.Librarian, "release": &r.Release, "ticket_writer": &r.TicketWriter,
+		"answerer": &r.Answerer,
 	}
 }
 
@@ -158,7 +162,17 @@ type Project struct {
 	ProtectedPaths []string `yaml:"protected_paths" json:"protected_paths"`
 	Hooks          Hooks    `yaml:"hooks" json:"hooks"`
 	Services       string   `yaml:"services" json:"services"` // needs the Docker socket
+	Merge          Merge    `yaml:"merge" json:"merge"`
 }
+
+// Merge configures how the factory merges pull requests it may merge
+// (auto-merge or dark factory mode; docs/github.md).
+type Merge struct {
+	Method string `yaml:"method" json:"method"` // squash | merge | rebase
+}
+
+// MergeMethods are the methods GitHub's merge endpoint accepts.
+var MergeMethods = []string{"squash", "merge", "rebase"}
 
 // DefaultProject returns the defaults used for any field factory.yaml omits.
 func DefaultProject() Project {
@@ -175,7 +189,9 @@ func DefaultProject() Project {
 			Librarian:    Role{Backend: "claude", Tier: "strong", EveryRuns: 20, MaxTurns: 60},
 			Release:      Role{Backend: "claude", Tier: "small", MaxTurns: 20},
 			TicketWriter: Role{Backend: "claude", Tier: "strong", MaxTurns: 30},
+			Answerer:     Role{Backend: "claude", Tier: "strong", MaxTurns: 40},
 		},
+		Merge:          Merge{Method: "squash"},
 		Risk:           Risk{MediumIf: MediumIf{FilesOver: 10, LinesOver: 300}},
 		ProtectedPaths: []string{".factory/**", ".github/**"},
 	}
@@ -206,6 +222,12 @@ func ParseProject(b []byte) (Project, error) {
 	}
 	if err := checkPatterns("risk.high_paths", p.Risk.HighPaths); err != nil {
 		return p, err
+	}
+	if p.Merge.Method == "" {
+		p.Merge.Method = "squash"
+	}
+	if !slices.Contains(MergeMethods, p.Merge.Method) {
+		return p, fmt.Errorf("factory.yaml: merge.method must be one of %v", MergeMethods)
 	}
 	if p.Risk.MediumIf.FilesOver == 0 {
 		p.Risk.MediumIf.FilesOver = 10

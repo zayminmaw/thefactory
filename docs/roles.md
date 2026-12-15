@@ -22,6 +22,7 @@ Every role may also use WebSearch, for current versions and docs.
 | 7 | Test Author | After Planning, before Building, when the card or project turns it on | Playwright E2E tests mapped to AC ids, committed first. They must fail before code exists (a quick run checks this) |
 | 8 | Librarian | Every N completed runs (default 20) or on demand | A proposal card in Needs you with a diff to `CLAUDE.md`, `AGENTS.md`, `.factory/memory/` or a skill override |
 | 9 | Release | In Verifying, after checks pass | A changelog entry, a running local preview and a smoke-check result |
+| 10 | Answerer | Dark factory mode only, when the Spec Checker, Test Author, Implementer or Fixer has questions | Answers from the card, thread, plan, memory and code (read-only, strong tier), or hands the questions to the human. At most three runs per card ([GitHub](github.md#dark-factory-mode)) |
 
 ## Rules that keep roles honest
 
@@ -32,6 +33,7 @@ Every role may also use WebSearch, for current versions and docs.
 - **Structured outputs.** Spec Checker, Planner and Reviewer return JSON. Claude Code supports `--json-schema` with `--output-format json`; Codex supports `codex exec --output-schema <file>`. Invalid JSON counts as a failed run.
 - **Budgets.** Each role has a turn limit (counted by the adapter from the event stream) and, for API-key users, a `--max-budget-usd` cap. `--output-format json` reports `total_cost_usd` (a client-side estimate) and token usage, both stored per run: prompt tokens split into new input, cache writes and cache reads, output tokens, and the largest single-turn prompt. The card's runs table and the Metrics page show them.
 - **Few turns.** Every turn re-sends the whole session, so cost grows with turns times context. Role skills batch independent reads and searches into one turn, read the context pack once and never read other roles' skills. The Planner records what it checked under `Verified facts` in the plan, and the Implementer uses those facts instead of checking them again. None of this narrows what a role checks.
+- **Small packs.** The diff in the Reviewer, Fixer and Release packs (60, 20 and 15 KB) shows lockfiles only as line counts. When the rest is still too long, every file is cut to the same size with a note, so no changed file drops out (a cut from one end once left a Reviewer only lockfile hashes, and it re-read 34 files). Factory skills stay out of the model's skill list (workspace.md › Skills injection).
 
 ## Model mapping
 
