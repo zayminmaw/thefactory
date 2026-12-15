@@ -3,20 +3,17 @@ package engine
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
+
+	"thefactory/internal/risk"
 )
 
-// lockfiles are generated dependency locks. Their hunks are hashes and
-// version pins that no reviewer reads line by line, and they are often the
-// largest part of a diff. The manifest next to them (package.json, go.mod)
-// still shows the dependency change in full.
-var lockfiles = map[string]bool{
-	"pnpm-lock.yaml": true, "package-lock.json": true, "npm-shrinkwrap.json": true, "yarn.lock": true,
-	"bun.lock": true, "bun.lockb": true, "go.sum": true, "Cargo.lock": true, "poetry.lock": true,
-	"uv.lock": true, "Pipfile.lock": true, "Gemfile.lock": true, "composer.lock": true, "mix.lock": true,
-	"pubspec.lock": true, "Podfile.lock": true, "packages.lock.json": true, "flake.lock": true,
-	"gradle.lockfile": true,
-}
+// Lockfiles (risk.Lockfiles) are generated dependency locks. Their hunks are
+// hashes and version pins that no reviewer reads line by line, and they are
+// often the largest part of a diff. The manifest next to them (package.json,
+// go.mod) still shows the dependency change in full, so packDiff keeps only
+// their line counts.
 
 type diffFile struct {
 	path       string
@@ -36,7 +33,7 @@ func packDiff(diff string, limit int) string {
 		return diff
 	}
 	for i, f := range files {
-		if lockfiles[path.Base(f.path)] {
+		if slices.Contains(risk.Lockfiles, path.Base(f.path)) {
 			header, _, _ := strings.Cut(f.text, "\n")
 			files[i].text = fmt.Sprintf("%s\n… lockfile: +%d −%d lines, hunks left out\n", header, f.added, f.del)
 		}
@@ -86,7 +83,7 @@ func splitDiff(diff string) []diffFile {
 			f.path = strings.Trim(header[i+3:], `"`)
 		}
 		// Only lockfiles show their counts, so only they are counted.
-		if lockfiles[path.Base(f.path)] {
+		if slices.Contains(risk.Lockfiles, path.Base(f.path)) {
 			for l := range strings.SplitSeq(body, "\n") {
 				switch {
 				case strings.HasPrefix(l, "+++ "), strings.HasPrefix(l, "--- "):
