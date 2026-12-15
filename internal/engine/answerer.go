@@ -28,8 +28,7 @@ type answerOut struct {
 }
 
 // tryAnswerer runs the Answerer on qs when the project is in dark factory
-// mode. Only the Spec Checker, Test Author, Implementer and Fixer call it
-// (through askOrAnswer). handled reports that the card moved on with the answers; otherwise
+// mode; askOrAnswer calls it for the darkFactoryAnswers roles. handled reports that the card moved on with the answers; otherwise
 // the caller sends the questions to the human.
 func (e *Engine) tryAnswerer(ctx context.Context, cardID, gen int64, role, returnCol string, qs []string) (handled bool, err error) {
 	c, p, err := e.cardAndProject(ctx, cardID)
@@ -93,12 +92,9 @@ func (e *Engine) tryAnswerer(ctx context.Context, cardID, gen int64, role, retur
 		e.note(ctx, cardID, RoleAnswerer, "answer", "Q: "+a.Question+"\n\nA: "+a.Answer)
 		fmt.Fprintf(&hint, "- %s\n  %s\n", a.Question, strings.ReplaceAll(a.Answer, "\n", "\n  "))
 	}
-	// The same paths a human answer takes (Decide).
+	// The path a human's answer takes.
 	err = e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
-		if role == RoleSpecChecker {
-			return e.recheckSpec(ctx, c, RoleAnswerer, "answered by the Answerer; re-checking spec")
-		}
-		return e.retryWithHint(ctx, c, returnCol, RoleAnswerer, hint.String(), "questions answered by the Answerer")
+		return e.applyDecision(ctx, c, p, questionGate(role), returnCol, RoleAnswerer, true, GateDecision{Note: hint.String()})
 	})
 	if err != nil && !errors.Is(err, ErrStale) {
 		return false, err

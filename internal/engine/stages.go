@@ -196,17 +196,19 @@ func (e *Engine) askHuman(ctx context.Context, cardID, gen int64, role, returnCo
 	return e.toNeedsYou(ctx, cardID, gen, role, returnCol, qs)
 }
 
-// askOrAnswer is askHuman for the roles whose questions the Answerer may
-// take in dark factory mode (docs/github.md): Spec Checker, Test Author,
-// Implementer and Fixer.
+// askOrAnswer is askHuman for an agent's questions: in dark factory mode
+// the Answerer takes those of the darkFactoryAnswers roles first. askHuman
+// stays for issues fixed code finds (card lint).
 func (e *Engine) askOrAnswer(ctx context.Context, cardID, gen int64, role, returnCol string, qs []string) error {
 	e.postQuestions(ctx, cardID, role, qs)
-	handled, err := e.tryAnswerer(ctx, cardID, gen, role, returnCol, qs)
-	if err != nil {
-		return err
-	}
-	if handled {
-		return errHandled
+	if slices.Contains(darkFactoryAnswers, role) {
+		handled, err := e.tryAnswerer(ctx, cardID, gen, role, returnCol, qs)
+		if err != nil {
+			return err
+		}
+		if handled {
+			return errHandled
+		}
 	}
 	return e.toNeedsYou(ctx, cardID, gen, role, returnCol, qs)
 }
@@ -217,12 +219,16 @@ func (e *Engine) postQuestions(ctx context.Context, cardID int64, role string, q
 	}
 }
 
-func (e *Engine) toNeedsYou(ctx context.Context, cardID, gen int64, role, returnCol string, qs []string) error {
-	kind := "escalation"
+// questionGate is the kind of gate a role's questions open.
+func questionGate(role string) string {
 	if role == RoleSpecChecker {
-		kind = "spec_questions"
+		return "spec_questions"
 	}
-	return e.stop(ctx, cardID, gen, kind, returnCol, fmt.Sprintf("%s has %d question(s)", role, len(qs)), map[string]any{"questions": qs, "role": role})
+	return "escalation"
+}
+
+func (e *Engine) toNeedsYou(ctx context.Context, cardID, gen int64, role, returnCol string, qs []string) error {
+	return e.stop(ctx, cardID, gen, questionGate(role), returnCol, fmt.Sprintf("%s has %d question(s)", role, len(qs)), map[string]any{"questions": qs, "role": role})
 }
 
 // guardStop escalates a failed guard (protected paths, locked tests, services).
@@ -398,7 +404,7 @@ func (e *Engine) stagePlanning(ctx context.Context, cardID, gen int64) error {
 		return err
 	}
 	if len(res.Questions) > 0 {
-		return e.askHuman(ctx, cardID, gen, RolePlanner, board.Planning, res.Questions)
+		return e.askOrAnswer(ctx, cardID, gen, RolePlanner, board.Planning, res.Questions)
 	}
 	// The card's own tier is a floor (set at creation for setup cards, or
 	// raised by a human); nothing the Planner says can lower it.
@@ -443,10 +449,7 @@ func (e *Engine) stagePlanning(ctx context.Context, cardID, gen int64) error {
 		}
 	}
 	if tier == board.TierHigh {
-		if !se.proj.Settings.DarkFactory {
-			return e.stop(ctx, cardID, gen, "plan_approval", board.Building, "high-risk plan needs approval", map[string]any{"tier": tier})
-		}
-		e.note(ctx, cardID, "system", "note", "Dark factory mode: the high-risk plan was not sent to you for approval.")
+		return e.stop(ctx, cardID, gen, "plan_approval", board.Building, "high-risk plan needs approval", map[string]any{"tier": tier})
 	}
 	return e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
 		return e.advance(ctx, p, c, board.Building, RolePlanner, "plan ready ("+tier+" risk)")
@@ -1119,11 +1122,7 @@ func (e *Engine) stageVerifying(ctx context.Context, cardID, gen int64) error {
 		if c.RiskTier == board.TierLow {
 			return e.pushCard(ctx, c, p, "auto-push (low risk)")
 		}
-		if p.Settings.DarkFactory {
-			e.note(ctx, c.ID, "system", "note", "Dark factory mode: the "+c.RiskTier+"-risk change was pushed without your approval.")
-			return e.pushCard(ctx, c, p, "auto-push (dark factory)")
-		}
-		return e.escalate(ctx, c, "push_approval", board.Done, c.RiskTier+"-risk change ready to push", map[string]any{"tier": c.RiskTier, "preview_port": c.PreviewPort})
+		return e.escalateOrSkip(ctx, c, p, "push_approval", board.Done, c.RiskTier+"-risk change ready to push", map[string]any{"tier": c.RiskTier, "preview_port": c.PreviewPort})
 	})
 }
 

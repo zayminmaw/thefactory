@@ -321,15 +321,38 @@ func (e *Engine) escalate(ctx context.Context, c *store.Card, kind, returnCol, s
 	return nil
 }
 
+// darkFactorySkips are the gates dark factory mode passes, approved, with
+// this note instead of opening them (docs/github.md › Dark factory mode).
+var darkFactorySkips = map[string]string{
+	"plan_approval": "Dark factory mode: the high-risk plan was not sent to you for approval.",
+	"push_approval": "Dark factory mode: the change was pushed without your approval.",
+}
+
+// darkFactoryAnswers are the roles whose questions the Answerer takes first
+// in dark factory mode. Other roles' questions, and every other gate, come
+// to the human as usual.
+var darkFactoryAnswers = []string{RoleSpecChecker, RoleTestAuthor, RoleImplementer, RoleFixer}
+
+// escalateOrSkip is escalate, except that a gate dark factory mode skips is
+// approved at once instead. The caller holds the card lock.
+func (e *Engine) escalateOrSkip(ctx context.Context, c *store.Card, p *store.Project, kind, returnCol, summary string, payload any) error {
+	if note, ok := darkFactorySkips[kind]; ok && p.Settings.DarkFactory {
+		e.note(ctx, c.ID, "system", "note", note)
+		return e.applyDecision(ctx, c, p, kind, returnCol, "system", true, GateDecision{})
+	}
+	return e.escalate(ctx, c, kind, returnCol, summary, payload)
+}
+
 // errHandled means a stage already placed the card (usually in Needs you);
 // the scheduler treats it as a clean end.
 var errHandled = errors.New("handled")
 
-// stop ends a stage by escalating the card, unless a human interrupted it.
-// It always returns errHandled (or the escalation's own error).
+// stop ends a stage by escalating the card (or skipping the gate in dark
+// factory mode), unless a human interrupted it. It always returns
+// errHandled (or the escalation's own error).
 func (e *Engine) stop(ctx context.Context, cardID, gen int64, kind, returnCol, summary string, payload any) error {
 	err := e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
-		return e.escalate(ctx, c, kind, returnCol, summary, payload)
+		return e.escalateOrSkip(ctx, c, p, kind, returnCol, summary, payload)
 	})
 	if err != nil && !errors.Is(err, ErrStale) {
 		return err
