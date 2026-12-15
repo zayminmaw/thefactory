@@ -20,7 +20,7 @@ Deterministic checks fail closed. If an input to the rules or guards cannot be r
 
 | Gate | Raised by | Human actions |
 | --- | --- | --- |
-| Spec questions | Spec Checker | Answer in the note and re-check (the note goes to the thread; a checkbox can also allow protected paths for the card), or send it back to To do for edits |
+| Spec questions | Spec Checker | Answer in the note and re-check (the note goes to the thread), re-check and allow protected paths for the card, or send it back to To do for edits |
 | Plan approval | High tier | Approve, edit `plan.md` and approve, or reject with a comment (re-plans) |
 | Push approval | Medium and high tier | Push, request changes (back to Building with the comment), or close |
 | Fixer exhausted | Building | Give a hint and retry, take over by hand, or close |

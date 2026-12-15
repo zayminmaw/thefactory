@@ -359,7 +359,7 @@ type GateDecision struct {
 
 // Decide resolves a gate. approve=true for /approve, false for /reject.
 //
-//	spec_questions:   approve (re-check) | reject (back to To do for edits)
+//	spec_questions:   approve (re-check) | approve action=allow_protected (re-check; the card may edit protected paths) | reject (back to To do for edits)
 //	plan_approval:    approve | reject (re-plan with the note)
 //	push_approval:    approve (push) | reject action=request_changes (Building with note) | reject action=close
 //	fixer_exhausted:  approve (retry with the note as hint) | approve action=take_over | reject (close)
@@ -406,6 +406,8 @@ func (e *Engine) Decide(ctx context.Context, gateID int64, approve bool, d GateD
 	switch g.Kind {
 	case "spec_questions":
 		if approve {
+			// Only a human grants protected paths; no agent can.
+			c.AllowProtected = c.AllowProtected || d.Action == "allow_protected"
 			err = e.recheckSpec(ctx, c, "human", "answered; re-checking spec")
 		} else {
 			c.SpecRequested = false

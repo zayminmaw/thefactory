@@ -881,7 +881,7 @@ components:
     GateDecision:
       type: object
       properties:
-        action: { type: string, enum: ["", take_over, overrule, close, request_changes, revise], description: Refines approve or reject; see the Gates table in docs/risk-and-gates.md. }
+        action: { type: string, enum: ["", take_over, overrule, close, request_changes, revise, allow_protected], description: Refines approve or reject; see the Gates table in docs/risk-and-gates.md. }
         note: { type: string }
     Backend:
       type: object

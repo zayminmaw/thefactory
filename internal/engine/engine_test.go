@@ -305,6 +305,27 @@ func TestSpecQuestionsAndProtectedPaths(t *testing.T) {
 	}
 }
 
+// Only the human's allow_protected action grants protected paths, and the
+// re-check runs with the grant in place.
+func TestSpecQuestionsAllowProtected(t *testing.T) {
+	asked := false
+	h := newHarness(t, func(s backend.RunSpec) *backend.Result {
+		if s.Skill == "factory-spec-check" && !asked {
+			asked = true
+			return backend.FakeResult(map[string]any{"status": "questions", "summary": "needs CI", "questions": []string{"Allow protected paths?"}})
+		}
+		return nil
+	})
+	c := h.newCard(h.project(), "Add CI")
+	g := h.gate(c.ID, "spec_questions")
+	if _, err := h.e.Decide(h.ctx, g.ID, true, GateDecision{Action: "allow_protected", Note: "Yes."}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.card(c.ID); !got.AllowProtected || !got.SpecRequested {
+		t.Fatalf("card %+v", got)
+	}
+}
+
 func TestChangelog(t *testing.T) {
 	doc := AddChangelogEntry("", "Added", "One")
 	doc = AddChangelogEntry(doc, "Added", "Two")

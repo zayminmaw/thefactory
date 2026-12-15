@@ -1316,7 +1316,7 @@ export interface components {
              * @description Refines approve or reject; see the Gates table in docs/risk-and-gates.md.
              * @enum {string}
              */
-            action?: "" | "take_over" | "overrule" | "close" | "request_changes" | "revise";
+            action?: "" | "take_over" | "overrule" | "close" | "request_changes" | "revise" | "allow_protected";
             note?: string;
         };
         Backend: {
