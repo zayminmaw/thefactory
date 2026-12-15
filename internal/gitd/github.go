@@ -94,7 +94,9 @@ func (s *Service) token() string {
 // authEnv gives git the token for github.com over HTTPS, through git's
 // environment config so it never shows in a URL, an argument or an error.
 func (s *Service) authEnv(upstream string) []string {
-	// Only HTTPS carries the token; an SSH URL uses the SSH key.
+	// Only HTTPS carries the token; an SSH URL uses the SSH key. git would
+	// scope the header to github.com anyway; checking the upstream here keeps
+	// the token out of every other git call, readably, at the trust boundary.
 	if _, _, ok := ParseGitHub(upstream); !ok || !strings.HasPrefix(upstream, "https://") {
 		return nil
 	}
