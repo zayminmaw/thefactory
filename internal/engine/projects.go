@@ -609,9 +609,9 @@ func (e *Engine) mergeCheck(ctx context.Context, p *store.Project, cards []*stor
 	if _, err := e.sync(ctx, p); err != nil {
 		return nil, err
 	}
+	onGitHub := e.mergedPRs(ctx, p, cards)
 	for _, c := range cards {
-		// GitHub knows about squash merges, which git ancestry cannot see.
-		merged := e.prMerged(ctx, p, c)
+		merged := c.PRNumber > 0 && onGitHub[c.PRNumber]
 		var err error
 		if !merged {
 			merged, err = e.WS.Merged(ctx, e.wsProject(p), c.Key)
@@ -636,7 +636,7 @@ func (e *Engine) markMerged(ctx context.Context, id int64) error {
 	unlock := e.lockCard(id)
 	defer unlock()
 	c, err := e.Store.GetCard(ctx, id)
-	if err != nil {
+	if err != nil || c.Merged {
 		return err
 	}
 	return e.setMerged(ctx, c)

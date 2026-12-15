@@ -7,7 +7,9 @@ package gitd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,7 +46,7 @@ type PR struct {
 	Mergeable      *bool  `json:"mergeable"`       // nil while GitHub computes it
 	MergeableState string `json:"mergeable_state"` // clean | blocked | behind | dirty | unstable | unknown | has_hooks | draft
 	HeadSHA        string `json:"head_sha"`
-	Checks         string `json:"checks"`        // none | pending | success | failure
+	Checks         string `json:"checks"`        // none | pending | success | failure; "" when not read (checksMatter)
 	ChecksDetail   string `json:"checks_detail"` // the failing or pending checks' names
 	// CheckRunsHidden: the token may not read check runs (fine-grained
 	// tokens have no Checks permission), so Checks counts commit statuses
@@ -229,7 +232,64 @@ func (s *Service) apiBase() string {
 	return "https://api.github.com"
 }
 
-// api calls the GitHub REST API with token t and decodes a JSON answer.
+// answerCache keeps the last answer to each GET with its ETag. Asking again
+// with If-None-Match costs nothing against GitHub's rate limit when the
+// answer has not changed (304), which is most of the merge watcher's polls.
+type answerCache struct {
+	mu sync.Mutex
+	m  map[string]cachedAnswer // by token and path
+	// noRuns: repos whose check runs the token may not read, and since when.
+	noRuns map[string]time.Time
+}
+
+type cachedAnswer struct {
+	etag string
+	body []byte
+}
+
+// maxCachedAnswers bounds the cache; past it, the cache starts over.
+const maxCachedAnswers = 512
+
+func (c *answerCache) get(key string) (cachedAnswer, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a, ok := c.m[key]
+	return a, ok
+}
+
+func (c *answerCache) put(key string, a cachedAnswer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil || len(c.m) >= maxCachedAnswers {
+		c.m = map[string]cachedAnswer{}
+	}
+	c.m[key] = a
+}
+
+// runsHidden reports whether check runs on repo key were refused within the
+// last hour; refused, the token cannot be given access, so asking is waste.
+func (c *answerCache) runsHidden(key string, refused bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if refused {
+		if c.noRuns == nil {
+			c.noRuns = map[string]time.Time{}
+		}
+		c.noRuns[key] = time.Now()
+		return true
+	}
+	at, ok := c.noRuns[key]
+	return ok && time.Since(at) < time.Hour
+}
+
+// tokenKey keys cached answers by token without keeping the token itself.
+func tokenKey(t string) string {
+	h := sha256.Sum256([]byte(t))
+	return hex.EncodeToString(h[:8])
+}
+
+// api calls the GitHub REST API with token t and decodes a JSON answer. A
+// GET is conditional on the answer cached for it.
 func (s *Service) api(ctx context.Context, t, method, path string, body, out any) (http.Header, error) {
 	var rd io.Reader
 	if body != nil {
@@ -250,6 +310,15 @@ func (s *Service) api(ctx context.Context, t, method, path string, body, out any
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	key := ""
+	var cached cachedAnswer
+	if method == http.MethodGet {
+		key = tokenKey(t) + " " + path
+		if a, ok := s.answers.get(key); ok {
+			cached = a
+			req.Header.Set("If-None-Match", a.etag)
+		}
+	}
 	cl := &http.Client{Timeout: 30 * time.Second}
 	resp, err := cl.Do(req)
 	if err != nil {
@@ -261,7 +330,13 @@ func (s *Service) api(ctx context.Context, t, method, path string, body, out any
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode/100 != 2 {
+	switch {
+	case resp.StatusCode == http.StatusNotModified && cached.etag != "":
+		b = cached.body
+	case resp.StatusCode/100 == 2 && key != "" && resp.Header.Get("ETag") != "":
+		s.answers.put(key, cachedAnswer{etag: resp.Header.Get("ETag"), body: b})
+	}
+	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusNotModified {
 		var m struct {
 			Message string `json:"message"`
 		}
@@ -330,21 +405,24 @@ func (s *Service) OpenPR(ctx context.Context, upstream, branch, base, title, bod
 	if err != nil {
 		return PR{}, err
 	}
+	// Most pushes have no PR yet: create first, and look for the open one
+	// only when GitHub refuses because it exists (422).
+	var p ghPull
+	_, err = s.api(ctx, t, http.MethodPost, rp+"/pulls", map[string]any{"title": title, "body": body, "head": branch, "base": base}, &p)
+	var ae *apiError
+	if !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity {
+		if err != nil {
+			return PR{}, err
+		}
+		return p.pr(), nil
+	}
 	o, _, _ := ParseGitHub(upstream)
 	var open []ghPull
 	q := url.Values{"state": {"open"}, "head": {o + ":" + branch}}
-	if _, err := s.api(ctx, t, http.MethodGet, rp+"/pulls?"+q.Encode(), nil, &open); err != nil {
-		return PR{}, err
+	if _, lerr := s.api(ctx, t, http.MethodGet, rp+"/pulls?"+q.Encode(), nil, &open); lerr != nil || len(open) == 0 {
+		return PR{}, err // GitHub's reason for refusing
 	}
-	if len(open) > 0 {
-		return open[0].pr(), nil
-	}
-	var p ghPull
-	_, err = s.api(ctx, t, http.MethodPost, rp+"/pulls", map[string]any{"title": title, "body": body, "head": branch, "base": base}, &p)
-	if err != nil {
-		return PR{}, err
-	}
-	return p.pr(), nil
+	return open[0].pr(), nil
 }
 
 // GetPR reads a PR and, withChecks, the state of the checks on its head commit.
@@ -358,7 +436,7 @@ func (s *Service) GetPR(ctx context.Context, upstream string, number int, withCh
 		return PR{}, err
 	}
 	pr := p.pr()
-	if withChecks && pr.State == "open" && pr.HeadSHA != "" {
+	if withChecks && checksMatter(pr) {
 		pr.Checks, pr.ChecksDetail, pr.CheckRunsHidden, err = s.checks(ctx, t, rp, pr.HeadSHA)
 		if err != nil {
 			return PR{}, err
@@ -366,6 +444,53 @@ func (s *Service) GetPR(ctx context.Context, upstream string, number int, withCh
 	}
 	return pr, nil
 }
+
+// checksMatter reports whether a PR's checks can change what the merge
+// watcher does with it. They cannot for a PR that is closed, a draft, in
+// conflict, or one GitHub reports clean: mergeable with every check passed.
+func checksMatter(pr PR) bool {
+	return pr.State == "open" && pr.HeadSHA != "" && !pr.Draft && pr.MergeableState != "clean" && pr.MergeableState != "dirty"
+}
+
+// MergedPRs returns those of numbers that GitHub reports merged. It reads
+// the recently updated closed PRs, a page of 100 at a time, instead of each
+// PR: a PR not among the last few hundred closed counts as not merged.
+func (s *Service) MergedPRs(ctx context.Context, upstream string, numbers []int) ([]int, error) {
+	rp, t, err := s.repoAPI(upstream)
+	if err != nil || len(numbers) == 0 {
+		return nil, err
+	}
+	want := map[int]bool{}
+	for _, n := range numbers {
+		want[n] = true
+	}
+	var merged []int
+	for page := 1; page <= mergedPRPages && len(want) > 0; page++ {
+		var closed []struct {
+			Number   int     `json:"number"`
+			MergedAt *string `json:"merged_at"`
+		}
+		q := url.Values{"state": {"closed"}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {"100"}, "page": {strconv.Itoa(page)}}
+		if _, err := s.api(ctx, t, http.MethodGet, rp+"/pulls?"+q.Encode(), nil, &closed); err != nil {
+			return nil, err
+		}
+		for _, c := range closed {
+			if want[c.Number] {
+				delete(want, c.Number)
+				if c.MergedAt != nil {
+					merged = append(merged, c.Number)
+				}
+			}
+		}
+		if len(closed) < 100 {
+			break
+		}
+	}
+	return merged, nil
+}
+
+// mergedPRPages bounds MergedPRs to the last 300 closed PRs.
+const mergedPRPages = 3
 
 // checks combines the check runs and commit statuses on sha. hidden is true
 // when the token may not read check runs; only the statuses count then.
@@ -390,14 +515,18 @@ func (s *Service) checks(ctx context.Context, t, rp, sha string) (state, detail 
 		_, err := s.api(ctx, t, http.MethodGet, rp+"/commits/"+url.PathEscape(sha)+"/status", nil, &comb)
 		statusErr <- err
 	}()
-	_, runsErr := s.api(ctx, t, http.MethodGet, rp+"/commits/"+url.PathEscape(sha)+"/check-runs?per_page=100", nil, &runs)
+	var runsErr error
+	runsKey := tokenKey(t) + " " + rp
+	if hidden = s.answers.runsHidden(runsKey, false); !hidden {
+		_, runsErr = s.api(ctx, t, http.MethodGet, rp+"/commits/"+url.PathEscape(sha)+"/check-runs?per_page=100", nil, &runs)
+	}
 	if err := <-statusErr; err != nil {
 		return "", "", false, fmt.Errorf("read commit statuses (the token needs Commit statuses: read): %w", err)
 	}
 	var ae *apiError
 	if errors.As(runsErr, &ae) && ae.Status == http.StatusForbidden && IsPermanent(runsErr) {
 		// A fine-grained token cannot be given Checks: read.
-		hidden, runsErr = true, nil
+		hidden, runsErr = s.answers.runsHidden(runsKey, true), nil
 	}
 	if runsErr != nil {
 		return "", "", false, fmt.Errorf("read check runs (check that the token has access to this repository): %w", runsErr)
@@ -498,33 +627,43 @@ func (s *Service) CheckRemote(ctx context.Context, upstream string) (RemoteCheck
 		return RemoteCheck{}, err
 	}
 	var rc RemoteCheck
-	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
-		return RemoteCheck{}, err
+	o, r, gh := ParseGitHub(upstream)
+	if gh && s.token() != "" {
+		// The repository answer has the default branch and the push right,
+		// so git need not list the remote too.
+		rc.Repo = o + "/" + r
+		rp, t, err := s.repoAPI(upstream)
+		if err != nil {
+			return rc, err
+		}
+		var repo struct {
+			DefaultBranch string `json:"default_branch"`
+			Permissions   struct {
+				Push bool `json:"push"`
+			} `json:"permissions"`
+		}
+		var ae *apiError
+		if _, err := s.api(ctx, t, http.MethodGet, rp, nil, &repo); errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+			return rc, fmt.Errorf("cannot reach %s: GitHub refused access: the token cannot read this repository, or it does not exist", upstream)
+		} else if err != nil {
+			return rc, fmt.Errorf("read %s: %w", rc.Repo, err)
+		}
+		rc.DefaultBranch, rc.CanPush = repo.DefaultBranch, repo.Permissions.Push
+	} else {
+		if err := os.MkdirAll(s.Dir, 0o755); err != nil {
+			return RemoteCheck{}, err
+		}
+		ref, err := s.remoteHead(ctx, s.Dir, upstream)
+		if err != nil {
+			return rc, fmt.Errorf("cannot reach %s: %s", upstream, s.reachReason(upstream, err))
+		}
+		rc.DefaultBranch = strings.TrimPrefix(ref, "refs/heads/")
+		if !gh {
+			rc.CanPush, rc.Detail = true, "reachable; push rights are checked on the first push"
+			return rc, nil
+		}
+		return rc, PermanentError{"no GitHub token: add one on Agents and settings"}
 	}
-	ref, err := s.remoteHead(ctx, s.Dir, upstream)
-	if err != nil {
-		return rc, fmt.Errorf("cannot reach %s: %s", upstream, s.reachReason(upstream, err))
-	}
-	rc.DefaultBranch = strings.TrimPrefix(ref, "refs/heads/")
-	o, r, ok := ParseGitHub(upstream)
-	if !ok {
-		rc.CanPush, rc.Detail = true, "reachable; push rights are checked on the first push"
-		return rc, nil
-	}
-	rc.Repo = o + "/" + r
-	rp, t, err := s.repoAPI(upstream)
-	if err != nil {
-		return rc, err
-	}
-	var repo struct {
-		Permissions struct {
-			Push bool `json:"push"`
-		} `json:"permissions"`
-	}
-	if _, err := s.api(ctx, t, http.MethodGet, rp, nil, &repo); err != nil {
-		return rc, fmt.Errorf("read %s: %w", rc.Repo, err)
-	}
-	rc.CanPush = repo.Permissions.Push
 	if !rc.CanPush {
 		rc.Detail = "the token cannot push to " + rc.Repo + ": give it Contents: read and write on this repository"
 	} else {

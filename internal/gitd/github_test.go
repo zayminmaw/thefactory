@@ -2,6 +2,7 @@ package gitd
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +48,21 @@ type fakeAPI struct {
 	runsErr string // check-runs answers 403 with this message
 	auth    []string
 	headRef string
+	calls   map[string]int // "GET /path" -> requests, 304s included
+	unmod   int            // answers sent as 304 Not Modified
+}
+
+// count returns how many requests hit method and path since the last reset.
+func (f *fakeAPI) count(method, path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[method+" "+path]
+}
+
+func (f *fakeAPI) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls, f.unmod = map[string]int{}, 0
 }
 
 func (f *fakeAPI) handler(t *testing.T) http.Handler {
@@ -59,20 +75,62 @@ func (f *fakeAPI) handler(t *testing.T) http.Handler {
 			w.Write([]byte(`{"message":"Bad credentials"}`))
 			return
 		}
-		send := func(v any) { json.NewEncoder(w).Encode(v) }
 		p := r.URL.Path
+		if f.calls == nil {
+			f.calls = map[string]int{}
+		}
+		f.calls[r.Method+" "+p]++
+		// GETs carry an ETag and honour If-None-Match, as GitHub does.
+		send := func(v any) {
+			b, _ := json.Marshal(v)
+			if r.Method == "GET" {
+				etag := fmt.Sprintf(`"%x"`, sha256.Sum256(b))
+				if r.Header.Get("If-None-Match") == etag {
+					f.unmod++
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", etag)
+			}
+			w.Write(b)
+		}
 		switch {
 		case p == "/user":
 			w.Header().Set("github-authentication-token-expiration", "2027-01-01 00:00:00 UTC")
 			send(map[string]string{"login": "me"})
+		case p == "/repos/o/r":
+			send(map[string]any{"default_branch": "main", "permissions": map[string]bool{"push": true}})
+		case p == "/repos/o/r/pulls" && r.Method == "GET" && r.URL.Query().Get("state") == "closed":
+			var closed []any
+			for n, pr := range f.pulls {
+				if pr["state"] == "closed" {
+					var at any
+					if pr["merged"] == true {
+						at = "2026-12-16T00:00:00Z"
+					}
+					closed = append(closed, map[string]any{"number": n, "merged_at": at})
+				}
+			}
+			send(closed)
 		case p == "/repos/o/r/pulls" && r.Method == "GET":
 			if r.URL.Query().Get("head") != "o:factory/X-1" {
 				t.Errorf("head filter %q", r.URL.Query().Get("head"))
 			}
-			send([]any{})
+			var open []any
+			for _, pr := range f.pulls {
+				if pr["state"] == "open" {
+					open = append(open, pr)
+				}
+			}
+			send(open)
 		case p == "/repos/o/r/pulls" && r.Method == "POST":
 			var body map[string]string
 			json.NewDecoder(r.Body).Decode(&body)
+			if pr := f.pulls[7]; pr != nil && pr["state"] == "open" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				send(map[string]string{"message": "Validation Failed"})
+				return
+			}
 			pr := map[string]any{"number": 7, "html_url": "https://github.com/o/r/pull/7", "state": "open", "mergeable": true, "mergeable_state": "clean",
 				"head": map[string]any{"ref": body["head"], "sha": strings.Repeat("a", 40), "repo": map[string]any{"full_name": "o/r"}},
 				"base": map[string]any{"repo": map[string]any{"full_name": "o/r"}}, "title": body["title"]}
@@ -172,10 +230,27 @@ func TestTokenAndPullRequests(t *testing.T) {
 	if _, err := s.OpenPR(ctx, up, "main", "main", "t", "b"); err == nil {
 		t.Fatal("opened a PR from a non-factory branch")
 	}
+	f.reset()
 	pr, err := s.OpenPR(ctx, up, "factory/X-1", "main", "X-1: title", "body")
-	if err != nil || pr.Number != 7 {
-		t.Fatalf("open: %+v %v", pr, err)
+	if err != nil || pr.Number != 7 || f.count("GET", "/repos/o/r/pulls") != 0 {
+		t.Fatalf("open: %+v %v (%d lists)", pr, err, f.count("GET", "/repos/o/r/pulls"))
 	}
+	// A re-push finds the open PR after GitHub refuses a second one.
+	if pr, err = s.OpenPR(ctx, up, "factory/X-1", "main", "X-1: title", "body"); err != nil || pr.Number != 7 {
+		t.Fatalf("re-open: %+v %v", pr, err)
+	}
+	if rc, err := s.CheckRemote(ctx, up); err != nil || rc.DefaultBranch != "main" || !rc.CanPush {
+		t.Fatalf("check remote with a token: %+v %v", rc, err)
+	}
+
+	// GitHub's clean merge state means every check passed: no check reads.
+	f.reset()
+	if pr, _ = s.GetPR(ctx, up, 7, true); pr.Checks != "" || f.count("GET", "/repos/o/r/commits/"+strings.Repeat("a", 40)+"/status") != 0 {
+		t.Fatalf("clean PR read its checks: %+v", pr)
+	}
+	f.mu.Lock()
+	f.pulls[7]["mergeable_state"] = "unstable"
+	f.mu.Unlock()
 
 	f.runs = []map[string]any{{"name": "ci", "status": "in_progress", "conclusion": nil}}
 	if pr, _ = s.GetPR(ctx, up, 7, true); pr.Checks != "pending" || pr.ChecksDetail != "ci" {
@@ -189,11 +264,24 @@ func TestTokenAndPullRequests(t *testing.T) {
 	if pr, _ = s.GetPR(ctx, up, 7, true); pr.Checks != "success" {
 		t.Fatalf("success: %+v", pr)
 	}
-	// A fine-grained token cannot read check runs: count the statuses only.
+	// Unchanged answers come back as 304s, free of the rate limit.
+	f.reset()
+	s.GetPR(ctx, up, 7, true)
+	if f.unmod != 3 {
+		t.Fatalf("want the pull, status and check runs unchanged (3 x 304), got %d", f.unmod)
+	}
+	// A fine-grained token cannot read check runs: count the statuses only,
+	// and stop asking for check runs for a while.
 	f.runsErr = "Resource not accessible by personal access token"
+	runsPath := "/repos/o/r/commits/" + strings.Repeat("a", 40) + "/check-runs"
 	if pr, err = s.GetPR(ctx, up, 7, true); err != nil || pr.Checks != "none" || !pr.CheckRunsHidden {
 		t.Fatalf("check runs hidden: %+v %v", pr, err)
 	}
+	f.reset()
+	if pr, err = s.GetPR(ctx, up, 7, true); err != nil || !pr.CheckRunsHidden || f.count("GET", runsPath) != 0 {
+		t.Fatalf("asked for hidden check runs again: %+v %v", pr, err)
+	}
+	s.answers = answerCache{} // forget, as an hour later
 	// A rate limit is an error, and not a permanent one.
 	f.runsErr = "You have exceeded a secondary rate limit"
 	if _, err = s.GetPR(ctx, up, 7, true); err == nil || IsPermanent(err) {
@@ -219,6 +307,9 @@ func TestTokenAndPullRequests(t *testing.T) {
 	}
 	if len(f.merged) != 1 || f.merged[0]["sha"] != sha || f.merged[0]["merge_method"] != "squash" {
 		t.Fatalf("merge request %+v", f.merged)
+	}
+	if got, err := s.MergedPRs(ctx, up, []int{7, 8}); err != nil || len(got) != 1 || got[0] != 7 {
+		t.Fatalf("merged PRs: %v %v", got, err)
 	}
 
 	if err := s.ClearToken(ctx); err != nil {

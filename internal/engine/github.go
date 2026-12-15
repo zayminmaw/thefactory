@@ -443,20 +443,30 @@ func (e *Engine) mergeBlocked(ctx context.Context, c *store.Card, why string) er
 		map[string]any{"pr_number": c.PRNumber, "pr_url": c.PRURL, "reason": why})
 }
 
-// prMerged asks GitHub whether a card's PR merged. False when it cannot
-// tell (no PR, no token, not GitHub) and for auto-merge cards, which the
-// merge watcher reads; the caller then checks git.
-func (e *Engine) prMerged(ctx context.Context, p *store.Project, c *store.Card) bool {
-	up := e.wsProject(p).Upstream
-	if c.PRNumber == 0 || c.AutoMerge || remoteKind(p) != "github" {
-		return false
+// mergedPRs asks GitHub, in one call for the project, which of the cards'
+// PRs merged. GitHub knows about squash merges, which git ancestry cannot
+// see. Empty when it cannot tell (not GitHub, no token, GitHub down); the
+// caller then checks git.
+func (e *Engine) mergedPRs(ctx context.Context, p *store.Project, cards []*store.Card) map[int]bool {
+	var nums []int
+	for _, c := range cards {
+		if c.PRNumber > 0 {
+			nums = append(nums, c.PRNumber)
+		}
 	}
-	pr, err := e.Pusher.GetPR(ctx, up, c.PRNumber, false)
+	if len(nums) == 0 || remoteKind(p) != "github" {
+		return nil
+	}
+	merged, err := e.Pusher.MergedPRs(ctx, e.wsProject(p).Upstream, nums)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
-			e.Log.Warn("merged check: read PR", "card", c.Key, "err", err)
+			e.Log.Warn("merged check: read PRs", "project", p.Name, "err", err)
 		}
-		return false
+		return nil
 	}
-	return pr.Merged
+	out := make(map[int]bool, len(merged))
+	for _, n := range merged {
+		out[n] = true
+	}
+	return out
 }

@@ -34,6 +34,7 @@ type fakeHub struct {
 	openErrs int
 	hidden   bool  // the token cannot read check runs
 	getErr   error // GetPR fails with it
+	listed   int   // MergedPRs calls
 }
 
 func (f *fakeHub) up(u string) string {
@@ -85,6 +86,19 @@ func (f *fakeHub) GetPR(_ context.Context, _ string, n int, _ bool) (gitd.PR, er
 	t := true
 	pr.Mergeable, pr.MergeableState, pr.Checks, pr.CheckRunsHidden = &t, f.state, f.checks, f.hidden
 	return pr, nil
+}
+
+func (f *fakeHub) MergedPRs(_ context.Context, _ string, nums []int) ([]int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listed++
+	var out []int
+	for _, n := range nums {
+		if pr := f.prs[n]; pr != nil && pr.Merged {
+			out = append(out, n)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeHub) MergePR(_ context.Context, _ string, n int, sha, method, title string) (gitd.PR, error) {
@@ -218,8 +232,8 @@ func TestAutoMergeLowTierAndMergeBlocked(t *testing.T) {
 	}
 	// The merge check sees the human's (squash) merge through GitHub.
 	hub.prs[got.PRNumber].Merged = true
-	if res, err := h.e.CheckMergesNow(h.ctx, p.ID); err != nil || len(res.Merged) != 1 {
-		t.Fatalf("merge check: %+v %v", res, err)
+	if res, err := h.e.CheckMergesNow(h.ctx, p.ID); err != nil || len(res.Merged) != 1 || hub.listed != 1 {
+		t.Fatalf("merge check: %+v %v (%d list calls)", res, err, hub.listed)
 	}
 }
 

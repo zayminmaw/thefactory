@@ -21,7 +21,7 @@ import (
 
 // Request is one operation, sent as a JSON line over the Unix socket.
 type Request struct {
-	Op       string `json:"op"`       // sync | push | remove | token_status | token_set | token_clear | pr_open | pr_get | pr_merge | check_remote
+	Op       string `json:"op"`       // sync | push | remove | token_status | token_set | token_clear | pr_open | pr_get | pr_merge | prs_merged | check_remote
 	Project  string `json:"project"`  // project name (mirror dir name)
 	Upstream string `json:"upstream"` // remote URL or local path
 	WorkRepo string `json:"workrepo"` // factory's working clone (push only)
@@ -31,9 +31,10 @@ type Request struct {
 	Title    string `json:"title,omitempty"` // pr_open, pr_merge
 	Body     string `json:"body,omitempty"`  // pr_open
 	Number   int    `json:"number,omitempty"`
-	Checks   bool   `json:"checks,omitempty"` // pr_get: also read the head's checks
-	SHA      string `json:"sha,omitempty"`    // pr_merge: the expected head
-	Method   string `json:"method,omitempty"` // pr_merge
+	Checks   bool   `json:"checks,omitempty"`  // pr_get: also read the head's checks
+	SHA      string `json:"sha,omitempty"`     // pr_merge: the expected head
+	Method   string `json:"method,omitempty"`  // pr_merge
+	Numbers  []int  `json:"numbers,omitempty"` // prs_merged
 }
 
 type Response struct {
@@ -45,6 +46,7 @@ type Response struct {
 	Token     *TokenStatus `json:"token,omitempty"`
 	PR        *PR          `json:"pr,omitempty"`
 	Remote    *RemoteCheck `json:"remote,omitempty"`
+	Merged    []int        `json:"merged,omitempty"` // prs_merged
 }
 
 // Pusher is what the server uses; Service implements it in-process and
@@ -64,8 +66,11 @@ type GitHub interface {
 	SetToken(ctx context.Context, token string) (TokenStatus, error)
 	ClearToken(ctx context.Context) error
 	OpenPR(ctx context.Context, upstream, branch, base, title, body string) (PR, error)
-	// GetPR reads a PR; withChecks also reads its head's checks (two more calls).
+	// GetPR reads a PR; withChecks also reads its head's checks when they can
+	// change the outcome (checksMatter).
 	GetPR(ctx context.Context, upstream string, number int, withChecks bool) (PR, error)
+	// MergedPRs returns those of numbers that GitHub reports merged.
+	MergedPRs(ctx context.Context, upstream string, numbers []int) ([]int, error)
 	MergePR(ctx context.Context, upstream string, number int, sha, method, title string) (PR, error)
 	CheckRemote(ctx context.Context, upstream string) (RemoteCheck, error)
 }
@@ -77,6 +82,7 @@ type Service struct {
 	Home    string // for known_hosts
 	APIBase string // GitHub REST API; default https://api.github.com (tests override)
 	cache   statusCache
+	answers answerCache // GitHub GET answers, for conditional requests
 }
 
 var (
@@ -235,6 +241,12 @@ func (s *Service) Handle(ctx context.Context, r Request) Response {
 		return reply(s.GetPR(ctx, r.Upstream, r.Number, r.Checks))
 	case "pr_merge":
 		return reply(s.MergePR(ctx, r.Upstream, r.Number, r.SHA, r.Method, r.Title))
+	case "prs_merged":
+		merged, err := s.MergedPRs(ctx, r.Upstream, r.Numbers)
+		if err != nil {
+			return reply(nil, err)
+		}
+		return Response{OK: true, Merged: merged}
 	case "check_remote":
 		return reply(s.CheckRemote(ctx, r.Upstream))
 	}

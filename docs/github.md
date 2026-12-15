@@ -44,7 +44,17 @@ The merge watcher polls each auto-merge card's PR about once a minute:
 
 The factory never force-merges, never uses admin bypass and never changes branch protection. From the **Merge blocked** gate the user can try the merge again (after fixing the cause on GitHub) or take the merge over, which turns auto-merge off for that card.
 
-For every card with a PR, auto-merge or not, the merge check asks GitHub whether the PR merged. That also catches squash merges, which git ancestry cannot see.
+For every card with a PR, auto-merge or not, the merge check (every 5 minutes, and **Check for merges**) asks GitHub which of the project's PRs merged, in one list of its recently closed PRs, not one call per card. That also catches squash merges, which git ancestry cannot see. A PR that is not among the last 300 closed counts as not merged; git ancestry still finds a merge commit, and the user can mark the card merged.
+
+### Keeping GitHub calls down
+
+GitHub allows 5,000 API calls an hour per token, and the watcher runs for hours per card, so gitd spends calls carefully:
+
+- **Conditional reads.** gitd keeps the last answer to each read with its ETag and asks again with `If-None-Match`. An unchanged answer comes back as 304, which GitHub does not count. While checks run, most polls are 304s.
+- **Checks only when they matter.** A PR that is closed, a draft, in conflict (`dirty`), or `clean` (mergeable with every check passed) needs no check reads.
+- **Hidden check runs are remembered.** When the token may not read check runs (a fine-grained token), gitd stops asking for an hour.
+- **Create first.** Opening a PR creates it straight away and looks for the open one only when GitHub answers that it exists (a re-push).
+- **Test** on a GitHub remote with a token reads the repository once, for its default branch and the push right, instead of also listing the remote with git.
 
 ## Dark factory mode
 

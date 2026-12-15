@@ -140,6 +140,11 @@ func (c *Client) MergePR(ctx context.Context, upstream string, number int, sha, 
 	return c.pr(ctx, Request{Op: "pr_merge", Upstream: upstream, Number: number, SHA: sha, Method: method, Title: title})
 }
 
+func (c *Client) MergedPRs(ctx context.Context, upstream string, numbers []int) ([]int, error) {
+	r, err := c.call(ctx, Request{Op: "prs_merged", Upstream: upstream, Numbers: numbers})
+	return r.Merged, err
+}
+
 func (c *Client) CheckRemote(ctx context.Context, upstream string) (RemoteCheck, error) {
 	r, err := c.call(ctx, Request{Op: "check_remote", Upstream: upstream})
 	return val(r.Remote, err)
