@@ -338,7 +338,8 @@ var darkFactoryAnswers = []string{RoleSpecChecker, RoleTestAuthor, RoleImplement
 func (e *Engine) escalateOrSkip(ctx context.Context, c *store.Card, p *store.Project, kind, returnCol, summary string, payload any) error {
 	if note, ok := darkFactorySkips[kind]; ok && p.Settings.DarkFactory {
 		e.note(ctx, c.ID, "system", "note", note)
-		return e.applyDecision(ctx, c, p, kind, returnCol, "system", true, GateDecision{})
+		// The actor shows in the card history: "plan approved · dark factory".
+		return e.applyDecision(ctx, c, p, kind, returnCol, "dark factory", true, GateDecision{})
 	}
 	return e.escalate(ctx, c, kind, returnCol, summary, payload)
 }

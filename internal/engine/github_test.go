@@ -155,10 +155,17 @@ func TestDarkFactoryAnswersQuestionsSkipsGatesAndMerges(t *testing.T) {
 		t.Fatalf("card %+v", got)
 	}
 	events, _ := h.e.Store.ListCardEvents(h.ctx, c.ID)
+	skipped := 0
 	for _, ev := range events {
 		if ev.To == board.NeedsYou {
 			t.Fatalf("dark factory stopped in Needs you: %s", ev.Reason)
 		}
+		if ev.Actor == "dark factory" || strings.HasSuffix(ev.Reason, "(dark factory)") {
+			skipped++
+		}
+	}
+	if skipped != 2 {
+		t.Fatalf("want the plan and push approvals in the history as dark factory's, got %d: %+v", skipped, events)
 	}
 	thread, _ := h.e.Store.ListThread(h.ctx, c.ID)
 	answered := false

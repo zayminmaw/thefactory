@@ -431,6 +431,29 @@ func (s *Service) checks(ctx context.Context, t, rp, sha string) (state, detail 
 	return "success", "", hidden, nil
 }
 
+// reachReason says why git could not reach upstream, in git's own words
+// without the command line, or in plain words when GitHub refused access.
+func (s *Service) reachReason(upstream string, err error) string {
+	why := err.Error()
+	// git's first fatal line says what went wrong; later ones are generic.
+	if _, rest, ok := strings.Cut(why, "fatal: "); ok {
+		why, _, _ = strings.Cut(rest, "\n")
+		why = strings.TrimSpace(why)
+	}
+	if _, _, gh := ParseGitHub(upstream); !gh {
+		return why
+	}
+	for _, denied := range []string{"could not read username", "authentication failed", "not found", "403"} {
+		if strings.Contains(strings.ToLower(why), denied) {
+			if s.token() == "" {
+				return "GitHub refused access: the repository is private or does not exist, and no GitHub token is set (add one on Agents and settings)"
+			}
+			return "GitHub refused access: the token cannot read this repository, or it does not exist"
+		}
+	}
+	return why
+}
+
 // MergePR merges a factory PR whose head is still sha.
 func (s *Service) MergePR(ctx context.Context, upstream string, number int, sha, method, title string) (PR, error) {
 	if !slices.Contains(config.MergeMethods, method) {
@@ -480,7 +503,7 @@ func (s *Service) CheckRemote(ctx context.Context, upstream string) (RemoteCheck
 	}
 	ref, err := s.remoteHead(ctx, s.Dir, upstream)
 	if err != nil {
-		return rc, fmt.Errorf("cannot reach %s: %w", upstream, err)
+		return rc, fmt.Errorf("cannot reach %s: %s", upstream, s.reachReason(upstream, err))
 	}
 	rc.DefaultBranch = strings.TrimPrefix(ref, "refs/heads/")
 	o, r, ok := ParseGitHub(upstream)

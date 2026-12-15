@@ -472,7 +472,11 @@ func (e *Engine) applyDecision(ctx context.Context, c *store.Card, p *store.Proj
 	case "push_approval":
 		switch {
 		case approve:
-			err = e.pushCard(ctx, c, p, "push approved")
+			reason := "push approved"
+			if actor != "human" {
+				reason += " (" + actor + ")" // pushCard records git as the actor
+			}
+			err = e.pushCard(ctx, c, p, reason)
 		case d.Action == "close":
 			err = closeCard("closed")
 		default:

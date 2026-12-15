@@ -228,3 +228,17 @@ func TestTokenAndPullRequests(t *testing.T) {
 		t.Fatalf("after clear: %v", err)
 	}
 }
+
+// A remote git cannot reach is reported in git's words, without the git
+// command line; GitHub's refusal is reported in plain words.
+func TestReachReason(t *testing.T) {
+	s := &Service{Dir: t.TempDir()}
+	_, err := s.CheckRemote(context.Background(), filepath.Join(t.TempDir(), "missing"))
+	if err == nil || strings.Contains(err.Error(), "ls-remote") || !strings.Contains(err.Error(), "does not appear to be a git repository") {
+		t.Fatalf("local: %v", err)
+	}
+	gitErr := errors.New("git -c core.hooksPath=/dev/null ls-remote --symref -- https://github.com/o/r.git HEAD: exit status 128: fatal: could not read Username for 'https://github.com': terminal prompts disabled")
+	if got := s.reachReason("https://github.com/o/r.git", gitErr); !strings.Contains(got, "no GitHub token is set") {
+		t.Fatalf("github, no token: %s", got)
+	}
+}
