@@ -5,6 +5,7 @@ import type { components } from "./schema";
 type S = components["schemas"];
 
 export type Project = S["Project"];
+export type ProjectPatch = S["ProjectPatch"];
 export type NewProject = S["NewProject"];
 export type Source = S["Source"];
 export type SourceList = S["SourceList"];
@@ -30,6 +31,10 @@ export type BackendState = Backend["state"];
 export type Settings = S["Settings"];
 export type SettingsPatch = S["SettingsPatch"];
 export type Setup = S["Setup"];
+export type RemoteView = S["RemoteView"];
+export type RemoteCheck = S["RemoteCheck"];
+export type TokenStatus = S["TokenStatus"];
+export type CardPR = S["CardPR"];
 export type IdeaMessage = S["IdeaMessage"];
 export type Metrics = S["Metrics"];
 export type RunKit = S["RunKit"];

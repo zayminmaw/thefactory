@@ -41,6 +41,9 @@ func (e *Engine) Run(ctx context.Context) error {
 		return fmt.Errorf("reset cards left running: %w", err)
 	}
 	e.RefreshBackends(ctx)
+	if err := e.goBG(func() { e.mergeWatcher(ctx) }); err != nil {
+		return err
+	}
 	if err := e.goBG(func() { e.janitor(ctx) }); err != nil {
 		return err
 	}

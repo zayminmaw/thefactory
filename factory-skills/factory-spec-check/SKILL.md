@@ -1,5 +1,6 @@
 ---
 name: factory-spec-check
+disable-model-invocation: true
 description: thefactory pipeline role (Spec Checker). Use only inside a thefactory run that invokes /factory-spec-check or $factory-spec-check with a context pack at .factory/run/<run-id>/context.md. Decides whether a card is ready to plan, or lists the questions a human must answer first.
 ---
 <!--
@@ -45,7 +46,8 @@ You run once, alone, with read-only tools. Nobody reads your chat. Your final JS
    - **Claims.** For a bug, read the code path the report describes and check that the claimed behavior can happen.
 3. **Map the decision tree.** List every decision an implementer would have to make to finish the card. Sort each one:
    - Settled by the card, the thread, memory or the code: not a question.
-   - Settled by an experiment or a sensible, reversible default the planner can pick and record: not a question.
+   - Settled by an experiment or a sensible, reversible default the planner can pick and record: not a question. Examples: which runtime or tool version to pin (take the current LTS or stable release), the package manager version, placeholder config values such as `https://example.com` or `hello@example.com`.
+   - The card needs a guarded path it may not edit (see "Protected paths" in the Card section): one question, worded so "yes" accepts your recommendation, for example "Allow protected paths for this card so it can add `.github/workflows/`? Otherwise the CI work moves to another card." The human answers yes with the gate's "Re-check, allow protected paths" button.
    - A product or preference choice, a contradiction, a missing or untestable AC, or a hard-to-reverse choice: a question.
 4. **Check each AC.** Each must be concrete, observable from outside the code and independently verifiable. "Shows an error" without saying which error or where is not testable. "Works correctly" is not an AC. A card with no AC fails.
 5. **Ask the frontier only.** Keep questions whose answers do not depend on another open question. Later questions wait for the next round.

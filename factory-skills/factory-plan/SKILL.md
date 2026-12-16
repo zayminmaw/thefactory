@@ -1,5 +1,6 @@
 ---
 name: factory-plan
+disable-model-invocation: true
 description: thefactory pipeline role (Planner). Use only inside a thefactory run that invokes /factory-plan or $factory-plan with a context pack at .factory/run/<run-id>/context.md. Writes the implementation plan JSON for one card, with files, steps, test plan, AC coverage and a risk tier with reasons.
 ---
 <!--

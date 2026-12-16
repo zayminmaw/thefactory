@@ -43,6 +43,7 @@ func Serve(ctx context.Context, svc *Service, sock string) error {
 			c, cancel := context.WithTimeout(ctx, 10*time.Minute)
 			defer cancel()
 			resp := svc.Handle(c, req)
+			req.Token = "" // never logged
 			slog.Info("gitd", "op", req.Op, "project", req.Project, "branch", req.Branch, "ok", resp.OK, "error", resp.Error)
 			json.NewEncoder(conn).Encode(resp)
 		}()
@@ -75,6 +76,9 @@ func (c *Client) call(ctx context.Context, req Request) (Response, error) {
 		return Response{}, err
 	}
 	if !resp.OK {
+		if resp.Permanent {
+			return resp, PermanentError{resp.Error}
+		}
 		return resp, errors.New(resp.Error)
 	}
 	return resp, nil
@@ -93,4 +97,55 @@ func (c *Client) Remove(ctx context.Context, project string) error {
 func (c *Client) Push(ctx context.Context, project, upstream, workRepo, branch string) (string, error) {
 	r, err := c.call(ctx, Request{Op: "push", Project: project, Upstream: upstream, WorkRepo: workRepo, Branch: branch})
 	return r.SHA, err
+}
+
+// val unwraps a response payload; a missing one is the zero value.
+func val[T any](p *T, err error) (T, error) {
+	var zero T
+	if p == nil {
+		return zero, err
+	}
+	return *p, err
+}
+
+func (c *Client) TokenStatus(ctx context.Context) (TokenStatus, error) {
+	r, err := c.call(ctx, Request{Op: "token_status"})
+	return val(r.Token, err)
+}
+
+func (c *Client) SetToken(ctx context.Context, token string) (TokenStatus, error) {
+	r, err := c.call(ctx, Request{Op: "token_set", Token: token})
+	return val(r.Token, err)
+}
+
+func (c *Client) ClearToken(ctx context.Context) error {
+	_, err := c.call(ctx, Request{Op: "token_clear"})
+	return err
+}
+
+func (c *Client) pr(ctx context.Context, req Request) (PR, error) {
+	r, err := c.call(ctx, req)
+	return val(r.PR, err)
+}
+
+func (c *Client) OpenPR(ctx context.Context, upstream, branch, base, title, body string) (PR, error) {
+	return c.pr(ctx, Request{Op: "pr_open", Upstream: upstream, Branch: branch, Base: base, Title: title, Body: body})
+}
+
+func (c *Client) GetPR(ctx context.Context, upstream string, number int, withChecks bool) (PR, error) {
+	return c.pr(ctx, Request{Op: "pr_get", Upstream: upstream, Number: number, Checks: withChecks})
+}
+
+func (c *Client) MergePR(ctx context.Context, upstream string, number int, sha, method, title string) (PR, error) {
+	return c.pr(ctx, Request{Op: "pr_merge", Upstream: upstream, Number: number, SHA: sha, Method: method, Title: title})
+}
+
+func (c *Client) MergedPRs(ctx context.Context, upstream string, numbers []int) ([]int, error) {
+	r, err := c.call(ctx, Request{Op: "prs_merged", Upstream: upstream, Numbers: numbers})
+	return r.Merged, err
+}
+
+func (c *Client) CheckRemote(ctx context.Context, upstream string) (RemoteCheck, error) {
+	r, err := c.call(ctx, Request{Op: "check_remote", Upstream: upstream})
+	return val(r.Remote, err)
 }

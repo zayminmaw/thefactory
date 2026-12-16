@@ -46,6 +46,20 @@ func TestWorktreeLifecycle(t *testing.T) {
 	if err := m.Sync(ctx, p); err != nil {
 		t.Fatal(err)
 	}
+	// The clone gets the skills too: the Spec Checker and Answerer run
+	// there. A second sync keeps them and leaves the clone clean.
+	if err := m.Sync(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	repo := m.RepoPath(p.Name)
+	for _, d := range []string{".claude/skills/factory-review", ".agents/skills/factory-implement"} {
+		if _, err := os.Stat(filepath.Join(repo, d, "SKILL.md")); err != nil {
+			t.Fatalf("clone skill link %s: %v", d, err)
+		}
+	}
+	if st := git(t, repo, "status", "--porcelain"); st != "" {
+		t.Fatalf("clone not clean: %q", st)
+	}
 	wt, created, err := m.CreateWorktree(ctx, p, "FAC-1")
 	if err != nil || !created {
 		t.Fatal(err)

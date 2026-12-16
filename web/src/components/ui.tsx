@@ -263,21 +263,25 @@ export function Switch({
   onChange,
   label,
   title,
+  disabled,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   label?: ReactNode;
   title?: string;
+  disabled?: boolean;
 }) {
   return (
-    <label className="inline-flex cursor-pointer items-center gap-2 select-none" title={title}>
+    <label className={cx("inline-flex items-center gap-2 select-none", disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer")} title={title}>
       <button
         type="button"
         role="switch"
         aria-checked={checked}
+        disabled={disabled}
         onClick={() => onChange(!checked)}
         className={cx(
-          "relative inline-flex h-4.5 w-8 shrink-0 cursor-pointer items-center rounded-full border transition-colors",
+          "relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full border transition-colors",
+          disabled ? "cursor-not-allowed" : "cursor-pointer",
           checked ? "border-accent bg-accent" : "border-line-strong bg-sunken",
         )}
       >

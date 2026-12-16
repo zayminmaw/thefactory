@@ -34,6 +34,11 @@ type ProjectSettings struct {
 	BaselineLog    string            `json:"baseline_log,omitempty"`
 	BaselineAt     int64             `json:"baseline_at,omitempty"`
 	LibrarianSeen  []string          `json:"librarian_seen,omitempty"` // signature/finding keys already proposed
+	// AutoMergeLow lets the factory merge low-tier PRs; DarkFactory skips the
+	// human gates and merges every tier (docs/github.md). Kept here, never in
+	// factory.yaml, so no committed change can turn them on.
+	AutoMergeLow bool `json:"auto_merge_low"`
+	DarkFactory  bool `json:"dark_factory"`
 }
 
 type AC struct {
@@ -85,6 +90,10 @@ type Card struct {
 	PushedSHA        string            `json:"pushed_sha"`
 	Merged           bool              `json:"merged"`
 	PreviewPort      int               `json:"preview_port"`
+	PRNumber         int               `json:"pr_number"`
+	PRURL            string            `json:"pr_url"`
+	AutoMerge        bool              `json:"auto_merge"`
+	MergeWaitSince   int64             `json:"merge_wait_since"`
 	StageAttempt     int               `json:"stage_attempt"`
 	Hint             string            `json:"hint"`
 	DoneAt           *int64            `json:"done_at"`
@@ -109,7 +118,8 @@ func GatesProject(kind string) bool { return kind == KindInitializer || kind == 
 const cardCols = `id, project_id, key, title, description, type, priority, labels_json, column_name, position,
  risk_tier, planner_tier, rule_tier, risk_reasons_json, blocked_by_json, backend_overrides_json, run_state, held_for,
  spec_requested, return_column, review_round, allow_protected, test_author, is_draft, kind, branch, worktree_path,
- pushed_sha, merged, preview_port, stage_attempt, hint, done_at, created_at, updated_at`
+ pushed_sha, merged, preview_port, stage_attempt, hint, done_at, created_at, updated_at,
+ pr_number, pr_url, auto_merge, merge_wait_since`
 
 type scanner interface{ Scan(...any) error }
 
@@ -121,7 +131,8 @@ func scanCard(sc scanner) (*Card, error) {
 	err := sc.Scan(&c.ID, &c.ProjectID, &c.Key, &c.Title, &c.Description, &c.Type, &c.Priority, &labels, &c.Column, &c.Position,
 		&c.RiskTier, &c.PlannerTier, &c.RuleTier, &reasons, &blocked, &overrides, &c.RunState, &c.HeldFor,
 		&c.SpecRequested, &c.ReturnColumn, &c.ReviewRound, &c.AllowProtected, &ta, &c.IsDraft, &c.Kind, &c.Branch, &c.WorktreePath,
-		&c.PushedSHA, &c.Merged, &c.PreviewPort, &c.StageAttempt, &c.Hint, &done, &c.CreatedAt, &c.UpdatedAt)
+		&c.PushedSHA, &c.Merged, &c.PreviewPort, &c.StageAttempt, &c.Hint, &done, &c.CreatedAt, &c.UpdatedAt,
+		&c.PRNumber, &c.PRURL, &c.AutoMerge, &c.MergeWaitSince)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -402,6 +413,11 @@ func (s *Store) idSet(ctx context.Context, query string, args ...any) (map[int64
 	return set, err
 }
 
+// AutoMergeCards lists Done cards whose PR the factory merges, not merged yet.
+func (s *Store) AutoMergeCards(ctx context.Context) ([]*Card, error) {
+	return queryAll(ctx, s, scanCard, `SELECT `+cardCols+` FROM cards WHERE column_name='done' AND merged=0 AND auto_merge=1 AND pr_number>0 ORDER BY project_id, id`)
+}
+
 // DoneUnmerged lists pushed Done cards not yet seen merged.
 
 func (s *Store) DoneUnmerged(ctx context.Context) ([]*Card, error) {
@@ -459,11 +475,13 @@ func (s *Store) UpdateCard(ctx context.Context, c *Card) error {
 	_, err := s.w.ExecContext(ctx, `UPDATE cards SET title=?, description=?, type=?, priority=?, labels_json=?, column_name=?, position=?,
 		risk_tier=?, planner_tier=?, rule_tier=?, risk_reasons_json=?, blocked_by_json=?, backend_overrides_json=?, run_state=?, held_for=?,
 		spec_requested=?, return_column=?, review_round=?, allow_protected=?, test_author=?, is_draft=?, kind=?, branch=?, worktree_path=?,
-		pushed_sha=?, merged=?, preview_port=?, stage_attempt=?, hint=?, done_at=?, updated_at=? WHERE id=?`,
+		pushed_sha=?, merged=?, preview_port=?, stage_attempt=?, hint=?, done_at=?, updated_at=?,
+		pr_number=?, pr_url=?, auto_merge=?, merge_wait_since=? WHERE id=?`,
 		c.Title, c.Description, c.Type, c.Priority, mustJSON(nonNil(c.Labels)), c.Column, c.Position,
 		c.RiskTier, c.PlannerTier, c.RuleTier, mustJSON(nonNil(c.RiskReasons)), mustJSON(nonNil(uniqueIDs(c.BlockedBy))), mustJSON(nonNilM(c.BackendOverrides)), c.RunState, c.HeldFor,
 		c.SpecRequested, c.ReturnColumn, c.ReviewRound, c.AllowProtected, ta, c.IsDraft, c.Kind, c.Branch, c.WorktreePath,
-		c.PushedSHA, c.Merged, c.PreviewPort, c.StageAttempt, c.Hint, c.DoneAt, c.UpdatedAt, c.ID)
+		c.PushedSHA, c.Merged, c.PreviewPort, c.StageAttempt, c.Hint, c.DoneAt, c.UpdatedAt,
+		c.PRNumber, c.PRURL, c.AutoMerge, c.MergeWaitSince, c.ID)
 	return err
 }
 

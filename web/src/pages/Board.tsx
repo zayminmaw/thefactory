@@ -270,7 +270,7 @@ export function Board() {
           ))}
         </FilterSelect>
         {filtered && (
-          <Button variant="ghost" size="xs" onClick={() => setParams(new URLSearchParams(), { replace: true })}>
+          <Button variant="ghost" onClick={() => setParams(new URLSearchParams(), { replace: true })}>
             Clear
           </Button>
         )}
@@ -663,11 +663,16 @@ export const CardChip = memo(function CardChip({
           )}
           {card.is_draft && <Badge>Draft</Badge>}
           {card.merged && <Badge tone="ok">Merged</Badge>}
-          {awaitsMerge(card) && (
-            <Badge tone="warn" title="Pushed. Open and merge its pull request; cards waiting on it start after that. If the merge is not detected, or you closed the pull request, use Mark merged in the card's menu.">
-              Not merged
-            </Badge>
-          )}
+          {awaitsMerge(card) &&
+            (card.auto_merge ? (
+              <Badge tone="info" title="The factory merges its pull request once GitHub's checks pass.">
+                Merging
+              </Badge>
+            ) : (
+              <Badge tone="warn" title="Pushed. Open and merge its pull request; cards waiting on it start after that. If the merge is not detected, or you closed the pull request, use Mark merged in the card's menu.">
+                Not merged
+              </Badge>
+            ))}
           {card.kind !== "normal" && <Badge tone="accent">{card.kind}</Badge>}
           {card.labels.map((l) => (
             <span key={l} className="text-[11px] text-ink-faint">

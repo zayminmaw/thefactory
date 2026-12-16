@@ -1,5 +1,6 @@
 ---
 name: factory-write-tickets
+disable-model-invocation: true
 description: thefactory pipeline role (Ticket Writer). Use only inside a thefactory run that invokes /factory-write-tickets or $factory-write-tickets with a context pack at .factory/run/<run-id>/context.md. Takes one turn of the New idea chat - asks the next questions, or drafts tracer-bullet cards with Given/When/Then acceptance criteria.
 ---
 <!--

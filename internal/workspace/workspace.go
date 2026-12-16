@@ -62,7 +62,9 @@ func RunDir(worktree string, runID int64) string {
 }
 
 // Sync refreshes the gitd mirror from upstream and fetches it into the clone,
-// cloning first if needed.
+// cloning first if needed. It also links the skills into the clone, where
+// the roles that run before a card has a worktree (Spec Checker, Answerer,
+// onboarding, ticket writer) start.
 func (m *Manager) Sync(ctx context.Context, p Project) error {
 	if err := m.Git.Sync(ctx, p.Name, p.Upstream); err != nil {
 		return fmt.Errorf("sync mirror: %w", err)
@@ -75,13 +77,13 @@ func (m *Manager) Sync(ctx context.Context, p Project) error {
 		if _, err := m.Run.Git(ctx, filepath.Dir(repo), "clone", "-q", m.Git.MirrorPath(p.Name), repo); err != nil {
 			return err
 		}
-		if err := m.writeExclude(ctx, repo); err != nil {
-			return err
-		}
-		return nil
+	} else if _, err := m.Run.Git(ctx, repo, "fetch", "-q", "--prune", "origin"); err != nil {
+		return err
 	}
-	_, err := m.Run.Git(ctx, repo, "fetch", "-q", "--prune", "origin")
-	return err
+	if err := m.writeExclude(ctx, repo); err != nil {
+		return err
+	}
+	return m.LinkSkills(ctx, repo)
 }
 
 func (m *Manager) writeExclude(ctx context.Context, repo string) error {
@@ -224,15 +226,22 @@ func (m *Manager) LinkSkills(ctx context.Context, wt string) error {
 		return err
 	}
 	for _, dir := range []string{".claude/skills", ".agents/skills"} {
-		if err := m.Run.MkdirAll(ctx, filepath.Join(wt, dir)); err != nil {
-			return err
+		// MkdirAll may spawn a process (sandboxed mode); Sync calls this often.
+		if fi, err := os.Stat(filepath.Join(wt, dir)); err != nil || !fi.IsDir() {
+			if err := m.Run.MkdirAll(ctx, filepath.Join(wt, dir)); err != nil {
+				return err
+			}
 		}
 		for _, s := range skills {
 			target := filepath.Join(m.SkillsDir, s)
 			if fi, err := os.Stat(filepath.Join(wt, ".factory", "skills", s, "SKILL.md")); err == nil && fi.Mode().IsRegular() {
 				target = filepath.Join(wt, ".factory", "skills", s)
 			}
-			if err := m.Run.Symlink(ctx, target, filepath.Join(wt, dir, s)); err != nil {
+			link := filepath.Join(wt, dir, s)
+			if cur, err := os.Readlink(link); err == nil && cur == target {
+				continue
+			}
+			if err := m.Run.Symlink(ctx, target, link); err != nil {
 				return err
 			}
 		}

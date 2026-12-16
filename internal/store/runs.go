@@ -89,6 +89,13 @@ func (s *Store) GetRun(ctx context.Context, id int64) (*Run, error) {
 	return scanRun(s.r.QueryRowContext(ctx, `SELECT `+runCols+` FROM runs WHERE id=?`, id))
 }
 
+// CountRuns counts a card's runs of one role.
+func (s *Store) CountRuns(ctx context.Context, cardID int64, role string) (int, error) {
+	var n int
+	err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE card_id=? AND role=?`, cardID, role).Scan(&n)
+	return n, err
+}
+
 func (s *Store) ListRuns(ctx context.Context, cardID int64) ([]*Run, error) {
 	return queryAll(ctx, s, scanRun, `SELECT `+runCols+` FROM runs WHERE card_id=? ORDER BY id`, cardID)
 }

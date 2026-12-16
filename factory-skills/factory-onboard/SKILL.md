@@ -1,5 +1,6 @@
 ---
 name: factory-onboard
+disable-model-invocation: true
 description: thefactory pipeline role (Onboarding scan). Use only inside a thefactory run that invokes /factory-onboard or $factory-onboard with a context pack at .factory/run/<run-id>/context.md. Scans an existing repository and proposes thefactory setup - commands, preview, high-risk paths and drafts of project.md, architecture.md and conventions.md.
 ---
 <!--

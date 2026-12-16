@@ -17,6 +17,7 @@ import (
 
 	"thefactory/internal/board"
 	"thefactory/internal/config"
+	"thefactory/internal/gitd"
 	"thefactory/internal/gitx"
 	"thefactory/internal/store"
 	"thefactory/internal/workspace"
@@ -478,19 +479,91 @@ func (e *Engine) queryEach(ctx context.Context, q string, args []any, fn func(sc
 
 var branchNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$`)
 
+// ProjectPatch holds the project fields a human may change; nil leaves one as it is.
+type ProjectPatch struct {
+	DefaultBranch  *string `json:"default_branch"`
+	HooksConfirmed *bool   `json:"hooks_confirmed"`
+	// RepoURL connects the project to a remote ("" goes back to the source
+	// folder). It is tested with gitd before it is saved.
+	RepoURL      *string `json:"repo_url"`
+	AutoMergeLow *bool   `json:"auto_merge_low"`
+	DarkFactory  *bool   `json:"dark_factory"`
+}
+
+// checkMergeSwitches refuses to turn auto-merge or dark factory mode on
+// while the factory cannot merge: on, they would skip approvals and still
+// merge nothing. Turning them off, or leaving them on, is always allowed.
+func (e *Engine) checkMergeSwitches(ctx context.Context, id int64, pp ProjectPatch) error {
+	on := func(b *bool) bool { return b != nil && *b }
+	if !on(pp.AutoMergeLow) && !on(pp.DarkFactory) {
+		return nil
+	}
+	p, err := e.Store.GetProject(ctx, id)
+	if err != nil {
+		return err
+	}
+	if (!on(pp.AutoMergeLow) || p.Settings.AutoMergeLow) && (!on(pp.DarkFactory) || p.Settings.DarkFactory) {
+		return nil
+	}
+	if pp.RepoURL != nil {
+		p.RepoURL = *pp.RepoURL
+	}
+	if why := e.mergeBlocker(ctx, p); why != "" {
+		return invalid("the factory cannot merge yet: %s", why)
+	}
+	return nil
+}
+
 // PatchProject updates the few project fields a human may change.
-func (e *Engine) PatchProject(ctx context.Context, id int64, defaultBranch *string, hooksConfirmed *bool) (*store.Project, error) {
-	if defaultBranch != nil && (!branchNameRe.MatchString(*defaultBranch) || strings.Contains(*defaultBranch, "..")) {
+func (e *Engine) PatchProject(ctx context.Context, id int64, pp ProjectPatch) (*store.Project, error) {
+	if d := pp.DefaultBranch; d != nil && (!branchNameRe.MatchString(*d) || strings.Contains(*d, "..")) {
 		return nil, invalid("bad branch name")
 	}
-	p, err := e.updateProject(ctx, id, func(p *store.Project) {
-		if defaultBranch != nil && *defaultBranch != "" {
-			p.DefaultBranch = *defaultBranch
+	if pp.RepoURL != nil {
+		cur, err := e.Store.GetProject(ctx, id)
+		if err != nil {
+			return nil, err
 		}
-		if hooksConfirmed != nil {
-			p.Settings.HooksConfirmed = *hooksConfirmed
+		u := strings.TrimSpace(*pp.RepoURL)
+		switch {
+		case u == "" && cur.SourcePath == "":
+			return nil, invalid("this project was cloned from a URL; it has no folder to go back to")
+		case u != "":
+			var rc gitd.RemoteCheck
+			if u, rc, err = e.checkRemoteURL(ctx, u); err != nil {
+				return nil, err
+			}
+			if !rc.CanPush {
+				return nil, invalid("%s", rc.Detail)
+			}
+		}
+		pp.RepoURL = &u
+	}
+	if err := e.checkMergeSwitches(ctx, id, pp); err != nil {
+		return nil, err
+	}
+	var turnedDark bool
+	p, err := e.updateProject(ctx, id, func(p *store.Project) {
+		if pp.DefaultBranch != nil && *pp.DefaultBranch != "" {
+			p.DefaultBranch = *pp.DefaultBranch
+		}
+		if pp.HooksConfirmed != nil {
+			p.Settings.HooksConfirmed = *pp.HooksConfirmed
+		}
+		if pp.RepoURL != nil {
+			p.RepoURL = *pp.RepoURL
+		}
+		if pp.AutoMergeLow != nil {
+			p.Settings.AutoMergeLow = *pp.AutoMergeLow
+		}
+		if pp.DarkFactory != nil {
+			turnedDark = *pp.DarkFactory && !p.Settings.DarkFactory
+			p.Settings.DarkFactory = *pp.DarkFactory
 		}
 	})
+	if err == nil && turnedDark {
+		e.Log.Warn("dark factory mode turned on", "project", p.Name)
+	}
 	e.Wake()
 	return p, err
 }

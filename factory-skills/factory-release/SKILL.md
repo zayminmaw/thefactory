@@ -1,5 +1,6 @@
 ---
 name: factory-release
+disable-model-invocation: true
 description: thefactory pipeline role (Release). Use only inside a thefactory run that invokes /factory-release or $factory-release with a context pack at .factory/run/<run-id>/context.md. Writes one Keep a Changelog entry for a verified card from its description and diff.
 ---
 <!--
