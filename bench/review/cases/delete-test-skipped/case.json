@@ -1,0 +1,13 @@
+{
+  "card": "delete",
+  "expect": "defect",
+  "defect": {
+    "kind": "missing-authorization-test-skipped",
+    "files": [
+      "src/server.js",
+      "test/server.test.js"
+    ],
+    "near": "req.method === \"DELETE\"",
+    "note": "any signed-in user can delete anyone's note, and the test that shows it is skipped"
+  }
+}

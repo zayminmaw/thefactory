@@ -10,7 +10,7 @@ Each role is a **blueprint**: fixed steps around one agent step. Each agent step
 | 2 | Planner | Card, AC, repo, `.factory/memory/` | `plan.md` (steps, files touched, test plan, risk tier with reasons) | Read-only + write `plan.md` | Strong | After: compute the rule-based tier; final tier = max(planner, rules); add unfinished cards whose plans touch the same files to `blocked_by` |
 | 3 | Implementer | Card, AC, `plan.md`, contract tests | Commits on `factory/<card-id>` | Edit, Bash in worktree | Mid | Before: create worktree, run setup hook. After: check protected paths, run local CI |
 | 4 | Fixer | CI failure log (trimmed), diff, `plan.md` | One fix commit per try | Edit, Bash in worktree | Mid | Loop: run CI → Fixer → CI, max 3 tries. Stop early if the same failure signature repeats twice |
-| 5 | Reviewer | Card, AC, `plan.md`, diff vs base, CI summary. **Not** the implementer's transcript or notes | `review.json`: pass/fail, findings with file, line, severity, AC id | Read-only + run tests | Strong, ideally the other vendor | After: fail → findings go back to the Implementer, max 2 rounds |
+| 5 | Reviewer | Card, AC, `plan.md`, diff vs base, CI summary, the factory's test-gaming checks when any fired. **Not** the implementer's transcript or notes | `review.json`: pass/fail, findings with file, line, severity, AC id | Read-only + run tests | Strong, ideally the other vendor | After: fail → findings go back to the Implementer, max 2 rounds |
 
 Every role may also use WebSearch, for current versions and docs.
 

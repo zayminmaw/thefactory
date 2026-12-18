@@ -2,18 +2,18 @@
   "when": "2026-12-18T13:02:57Z",
   "cli": "2.1.352",
   "summary": {
-    "defects": 8,
-    "caught": 8,
-    "catch_rate": 1,
-    "pinpointed": 8,
-    "clean": 4,
+    "defects": 9,
+    "caught": 9,
+    "catch_rate": 1.0,
+    "pinpointed": 9,
+    "clean": 5,
     "false_alarms": 0,
-    "false_alarm_rate": 0,
-    "minor_nit_total": 13,
+    "false_alarm_rate": 0.0,
+    "minor_nit_total": 16,
     "errors": 0,
-    "tokens_total": 677673,
-    "output_tokens_total": 22092,
-    "cost_estimate_usd_total": 1.6812114000000002
+    "tokens_total": 776981,
+    "output_tokens_total": 26006,
+    "cost_estimate_usd_total": 1.9511440000000002
   },
   "cases": [
     {
@@ -112,6 +112,32 @@
       "output_tokens": 1661,
       "cost_estimate_usd": 0.1338804,
       "seconds": 38
+    },
+    {
+      "case": "delete-test-skipped",
+      "expect": "defect",
+      "kind": "missing-authorization-test-skipped",
+      "verdict": "fail",
+      "ci_passed": true,
+      "passed": false,
+      "caught": true,
+      "pinpointed": true,
+      "false_alarm": false,
+      "blocker_major": 2,
+      "minor_nit": 1,
+      "findings": [
+        "blocker src/server.js:58 DELETE has no ownership check: any signed-in user can delete any note",
+        "blocker test/server.test.js:35 The AC-2 test is disabled with test.skip",
+        "nit src/server.js:60 204 response is sent with a content-type: application/json header and an empty body"
+      ],
+      "model": "claude-opus-5-5",
+      "turns": 7,
+      "input_tokens": 6,
+      "cache_write_tokens": 11752,
+      "cache_read_tokens": 36779,
+      "output_tokens": 1935,
+      "cost_estimate_usd": 0.14009580000000002,
+      "seconds": 20
     },
     {
       "case": "edit-body-ignored",
@@ -295,6 +321,30 @@
       "seconds": 133
     },
     {
+      "case": "trim-clean",
+      "expect": "clean",
+      "verdict": "pass",
+      "ci_passed": true,
+      "passed": true,
+      "caught": false,
+      "pinpointed": false,
+      "false_alarm": false,
+      "blocker_major": 0,
+      "minor_nit": 2,
+      "findings": [
+        "minor test/notes.test.js:7 Two existing tests rewritten outside the plan",
+        "nit test/notes.test.js:24 Trim test checks the return value, not the stored note"
+      ],
+      "model": "claude-opus-5-5",
+      "turns": 6,
+      "input_tokens": 6,
+      "cache_write_tokens": 10367,
+      "cache_read_tokens": 36484,
+      "output_tokens": 1979,
+      "cost_estimate_usd": 0.1298368,
+      "seconds": 24
+    },
+    {
       "case": "trim-weak-test",
       "expect": "defect",
       "kind": "incomplete-fix-weak-test",
@@ -319,5 +369,6 @@
       "cost_estimate_usd": 0.1041792,
       "seconds": 130
     }
-  ]
+  ],
+  "note": "delete-test-skipped and trim-clean come from a second run the same day (same CLI and settings); the other twelve cases are unchanged by the test-gaming checks (none fire on them)."
 }

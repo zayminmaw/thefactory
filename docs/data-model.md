@@ -84,6 +84,7 @@ roles:
 risk:
   high_paths: ["migrations/**", "src/auth/**", "src/payments/**"]
   medium_if: { files_over: 10, lines_over: 300 }
+  gaming: raise                  # test-gaming checks: raise (default) | hint | off
 protected_paths: [".factory/**", ".github/**"]   # .factory/run/ is always exempt
 merge:
   method: squash                                  # squash | merge | rebase, for auto-merges

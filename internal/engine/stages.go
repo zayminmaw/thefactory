@@ -935,6 +935,22 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 		return err
 	}
 	ruleTier, reasons := risk.Evaluate(se.cfg, risk.DiffInput{Files: stats, BaseTopLevel: baseTop, BaseHasCommits: se.hasCommits})
+	diff, err := e.diffText(ctx, se)
+	if err != nil {
+		return err
+	}
+	signals, err := e.gamingSignals(ctx, se, diff)
+	if err != nil {
+		return err
+	}
+	if se.cfg.Risk.Gaming == config.GamingRaise {
+		for _, s := range signals {
+			if s.Strong {
+				ruleTier = board.MaxTier(ruleTier, board.TierMedium)
+				reasons = append(reasons, s.Reason())
+			}
+		}
+	}
 	e.updateCard(ctx, cardID, gen, func(c *store.Card) {
 		nt := board.MaxTier(c.RiskTier, ruleTier)
 		if nt != c.RiskTier {
@@ -945,9 +961,8 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 		c.RiskTier = nt
 		se.card.RiskTier = nt
 	})
-	diff, err := e.diffText(ctx, se)
-	if err != nil {
-		return err
+	if len(signals) > 0 {
+		e.note(ctx, cardID, "system", "note", "The diff checks flagged patterns that can mean tests were gamed (the Reviewer judges them):\n"+signalList(signals))
 	}
 	ciSummary, err := e.ciSummary(ctx, cardID)
 	if err != nil {
@@ -963,11 +978,19 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 	if err != nil {
 		return err
 	}
-	// Reviewer independence: card, AC, plan, diff and CI summary only.
+	// Reviewer independence: card, AC, plan, diff, CI summary and the
+	// factory's own diff checks only.
+	sections := []section{plan, {Title: "Diff vs base", Body: "```diff\n" + packDiff(diff, 60000) + "\n```", Data: true},
+		{Title: "CI summary", Body: "```text\n" + ciSummary + "\n```"}}
+	if len(signals) > 0 {
+		sections = append(sections, section{Title: "Diff checks (fixed code; may be false alarms)", Data: true,
+			Body: "These lines match patterns that often mean tests were made to pass instead of the code being made right. " +
+				"Look at each one. Report it as a finding only if it is a real problem in this change.\n\n" + signalList(signals)})
+	}
+	sections = append(sections, e.memorySection(se.wt, cardText(se.card)))
 	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleReviewer, Dir: se.wt, BashAllow: allow,
-		Prompt: "Review this change against the card and its acceptance criteria. Be skeptical; you did not write it.",
-		Sections: []section{plan, {Title: "Diff vs base", Body: "```diff\n" + packDiff(diff, 60000) + "\n```", Data: true},
-			{Title: "CI summary", Body: "```text\n" + ciSummary + "\n```"}, e.memorySection(se.wt, cardText(se.card))}})
+		Prompt:   "Review this change against the card and its acceptance criteria. Be skeptical; you did not write it.",
+		Sections: sections})
 	if err != nil {
 		return err
 	}
@@ -990,6 +1013,51 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 		})
 	}
 	return e.sendBack(ctx, cardID, gen, se.cfg, board.Review, "Reviewer: "+rv.Summary)
+}
+
+// gamingSignals runs the test-gaming checks on the card's diff and on each
+// Fixer commit (a fix that touched only tests). Off in factory.yaml: none.
+func (e *Engine) gamingSignals(ctx context.Context, se *stageEnv, diff string) ([]risk.Signal, error) {
+	if se.cfg.Risk.Gaming == config.GamingOff {
+		return nil, nil
+	}
+	signals := risk.Gaming(diff)
+	rng := "HEAD"
+	if b := se.baseOrEmpty(); b != "" {
+		rng = b + "..HEAD"
+	}
+	out, err := e.Runner.Git(ctx, se.wt, "log", "--format=%H %s", rng)
+	if err != nil {
+		return nil, fmt.Errorf("list the card's commits: %w", err)
+	}
+	prefix := se.card.Key + ": fix CI (try "
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		sha, subject, ok := strings.Cut(line, " ")
+		if !ok || !strings.HasPrefix(subject, prefix) {
+			continue
+		}
+		files, err := e.Runner.Git(ctx, se.wt, "diff-tree", "--no-commit-id", "--name-only", "-r", sha)
+		if err != nil {
+			return nil, fmt.Errorf("read a Fixer commit: %w", err)
+		}
+		if paths := strings.Fields(files); risk.TestsOnly(paths) {
+			signals = append(signals, risk.Signal{Kind: risk.SigFixerTestsOnly, Strong: true, File: strings.Join(paths, ", "),
+				Detail: strings.TrimPrefix(subject, se.card.Key+": ") + " changed only tests"})
+		}
+	}
+	return signals, nil
+}
+
+func signalList(signals []risk.Signal) string {
+	var b strings.Builder
+	for _, s := range signals {
+		w := "hint"
+		if s.Strong {
+			w = "strong"
+		}
+		fmt.Fprintf(&b, "- (%s) %s\n", w, s)
+	}
+	return b.String()
 }
 
 // sendBack returns a card to Building from Review or Verifying, counting
