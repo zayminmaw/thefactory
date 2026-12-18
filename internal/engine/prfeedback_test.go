@@ -215,8 +215,8 @@ func TestPRFeedbackAskAutoAndLimit(t *testing.T) {
 			t.Fatalf("implementer pack lacks %q:\n%s", want, last)
 		}
 	}
-	if len(hub.prs) != 1 {
-		t.Fatalf("a second PR was opened: %d", len(hub.prs))
+	if len(hub.prs) != 1 || !h.threadHas(c.ID, "Updated pull request #1") {
+		t.Fatalf("a second PR was opened (%d), or the re-push note is wrong", len(hub.prs))
 	}
 
 	// Ignore.

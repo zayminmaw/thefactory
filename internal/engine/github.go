@@ -284,6 +284,7 @@ func upperFirst(s string) string {
 // and the link to open it by hand. The caller holds the card lock and saves
 // the card.
 func (e *Engine) openPR(ctx context.Context, c *store.Card, p *store.Project, pushed string) {
+	prev := c.PRNumber
 	c.PRNumber, c.PRURL, c.AutoMerge, c.MergeWaitSince = 0, "", false, 0
 	st, err := e.Pusher.TokenStatus(ctx)
 	if err != nil || !st.Set {
@@ -305,7 +306,11 @@ func (e *Engine) openPR(ctx context.Context, c *store.Card, p *store.Project, pu
 	}
 	why := autoMergeReason(p, c)
 	c.AutoMerge = why != ""
-	msg := fmt.Sprintf("%s\nOpened pull request #%d: %s", pushed, pr.Number, pr.URL)
+	verb := "Opened"
+	if pr.Number == prev {
+		verb = "Updated" // a re-push after a rebase or rework: GitHub kept the open PR
+	}
+	msg := fmt.Sprintf("%s\n%s pull request #%d: %s", pushed, verb, pr.Number, pr.URL)
 	if c.AutoMerge {
 		msg += fmt.Sprintf("\nThe factory merges it when GitHub's checks pass (%s).", why)
 	} else {
