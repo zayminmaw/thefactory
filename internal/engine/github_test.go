@@ -139,6 +139,11 @@ func (f *fakeHub) MergePR(_ context.Context, _ string, n int, sha, method, title
 	if pr.HeadSHA != sha {
 		return gitd.PR{}, os.ErrInvalid
 	}
+	// As GitHub does, the merge moves the default branch.
+	g := gitx.Plain{Env: []string{"GIT_AUTHOR_NAME=hub", "GIT_AUTHOR_EMAIL=hub@hub", "GIT_COMMITTER_NAME=hub", "GIT_COMMITTER_EMAIL=hub@hub"}}
+	if _, err := g.Git(context.Background(), f.local, "merge", "-q", "--no-ff", "-m", title, f.branches[n]); err != nil {
+		return gitd.PR{}, err
+	}
 	pr.Merged, pr.State = true, "closed"
 	f.merges = append(f.merges, method+" "+title)
 	return *pr, nil

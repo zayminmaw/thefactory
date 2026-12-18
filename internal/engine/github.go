@@ -454,6 +454,7 @@ func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.C
 	if !merged.Merged {
 		return e.mergeWait(ctx, c, "GitHub accepted the merge but has not finished it")
 	}
+	delete(synced, p.ID) // the default branch just moved: the next card in this pass fetches again
 	e.note(ctx, c.ID, "system", "note", fmt.Sprintf("Merged pull request #%d (%s, %s).", pr.Number, method, cmp.Or(autoMergeReason(p, c), "auto-merge")))
 	return e.setMerged(ctx, c)
 }

@@ -318,3 +318,35 @@ func TestRefreshSettlesChangelogConflict(t *testing.T) {
 		t.Fatalf("changelog after the rebase:\n%s", log)
 	}
 }
+
+// Two auto-merge PRs clean in the same pass: once the first merges, the
+// second is not merged on the fetch taken before it, but rebased first.
+func TestMergeWatcherFetchesAgainAfterAMerge(t *testing.T) {
+	h, hub := newHubHarness(t, func(spec backend.RunSpec) *backend.Result {
+		name := filepath.Base(spec.Worktree) + ".txt" // each card its own file, so plans do not overlap
+		if spec.Skill == "factory-plan" {
+			return backend.FakeResult(map[string]any{"summary": "s", "approach": "a", "steps": []string{}, "files": []string{name},
+				"test_plan": []string{}, "ac_coverage": []any{}, "risk_tier": "low", "risk_reasons": []string{"small"}, "questions": []string{}})
+		}
+		if spec.Skill == "factory-implement" {
+			os.WriteFile(filepath.Join(spec.Worktree, name), []byte("x\n"), 0o644)
+			os.MkdirAll(filepath.Join(spec.Worktree, "src"), 0o755) // what the scripted Test Author's spec expects
+			os.WriteFile(filepath.Join(spec.Worktree, "src", "feature.txt"), []byte("feature\n"), 0o644)
+			backend.FakeGit(spec.Worktree, "add", "-A")
+			backend.FakeGit(spec.Worktree, "commit", "-q", "-m", "implement")
+			return backend.FakeResult(map[string]any{"summary": "done", "notes_for_fixer": "", "questions": []string{}})
+		}
+		return nil
+	})
+	on := true
+	p := h.connected(ProjectPatch{AutoMergeLow: &on})
+	a := h.newCard(p, "First")
+	h.pushedWithPR(a.ID)
+	b := h.newCard(p, "Second")
+	h.pushedWithPR(b.ID)
+	h.e.watchMerges(h.ctx)
+	if !h.card(a.ID).Merged || h.card(b.ID).Merged || len(hub.merges) != 1 {
+		t.Fatalf("after one pass: a merged=%v, b merged=%v, merges %v", h.card(a.ID).Merged, h.card(b.ID).Merged, hub.merges)
+	}
+	h.waitFor("b rebased", func() bool { return h.card(b.ID).RefreshCount == 1 && !h.e.isRefreshing(b.ID) })
+}

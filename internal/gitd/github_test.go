@@ -50,6 +50,7 @@ type fakeAPI struct {
 	headRef string
 	calls   map[string]int // "GET /path" -> requests, 304s included
 	unmod   int            // answers sent as 304 Not Modified
+	since   []string       // the since parameter of each comment read
 	// PR 7's feedback.
 	reviews, inline, comments []map[string]any
 }
@@ -157,8 +158,10 @@ func (f *fakeAPI) handler(t *testing.T) http.Handler {
 		case p == "/repos/o/r/pulls/7/reviews":
 			send(nonNilList(f.reviews))
 		case p == "/repos/o/r/pulls/7/comments":
+			f.since = append(f.since, r.URL.Query().Get("since"))
 			send(nonNilList(f.inline))
 		case p == "/repos/o/r/issues/7/comments":
+			f.since = append(f.since, r.URL.Query().Get("since"))
 			send(nonNilList(f.comments))
 		case strings.HasSuffix(p, "/check-runs") && f.runsErr != "":
 			w.WriteHeader(403)
@@ -391,10 +394,12 @@ func TestPRFeedback(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("feedback:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	// Unchanged answers come back as 304s, which GitHub does not count,
-	// whatever the since: the reads do not depend on it.
+	if len(f.since) != 2 || f.since[0] != "2026-12-18T10:00:00Z" || f.since[1] != "2026-12-18T10:00:00Z" {
+		t.Fatalf("comment reads must pass since, so a long PR's newest comments are on the page: %v", f.since)
+	}
+	// Unchanged answers come back as 304s, which GitHub does not count.
 	f.reset()
-	if _, err := s.PRFeedback(ctx, up, 7, "2026-12-18T10:06:30Z"); err != nil || f.unmod != 3 {
+	if _, err := s.PRFeedback(ctx, up, 7, "2026-12-18T10:00:00Z"); err != nil || f.unmod != 3 {
 		t.Fatalf("second read: %v, %d not-modified", err, f.unmod)
 	}
 	if _, err := s.PRFeedback(ctx, up, 7, "yesterday"); err == nil {

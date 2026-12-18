@@ -466,15 +466,14 @@ type ghUser struct {
 	Type  string `json:"type"`
 }
 
-// feedbackPage is GitHub's page size; one page of each kind is read (the
-// oldest first), so feedback past a PR's first 100 reviews, inline comments
-// or comments is not seen.
+// feedbackPage is GitHub's page size; one page of each kind is read. Comments
+// are read since the last look, so only a PR with more than 100 reviews (or
+// 100 new comments of a kind between two looks) loses the excess.
 const feedbackPage = "100"
 
 // PRFeedback returns the feedback written on a PR after since (RFC 3339;
 // empty: all of it), oldest first. Approvals, pending and dismissed reviews,
-// and empty bodies are not feedback. The reads carry no since parameter, so
-// each keeps one cached answer per PR and an unchanged one costs a 304.
+// and empty bodies are not feedback. An unchanged answer costs a 304.
 func (s *Service) PRFeedback(ctx context.Context, upstream string, number int, since string) ([]FeedbackItem, error) {
 	rp, t, err := s.repoAPI(upstream)
 	if err != nil {
@@ -496,8 +495,14 @@ func (s *Service) PRFeedback(ctx context.Context, upstream string, number int, s
 		it.Author, it.Bot = u.Login, u.Type == "Bot"
 		out = append(out, it)
 	}
-	get := func(path string, v any) error {
-		_, err := s.api(ctx, t, http.MethodGet, fmt.Sprintf("%s/%s?per_page=%s", rp, path, feedbackPage), nil, v)
+	// Comments take since (updated at or after it), so the page holds the
+	// newest ones however long the PR's history; reviews do not take it.
+	get := func(path string, withSince bool, v any) error {
+		q := url.Values{"per_page": {feedbackPage}}
+		if withSince && since != "" {
+			q.Set("since", since)
+		}
+		_, err := s.api(ctx, t, http.MethodGet, rp+"/"+path+"?"+q.Encode(), nil, v)
 		return err
 	}
 
@@ -508,7 +513,7 @@ func (s *Service) PRFeedback(ctx context.Context, upstream string, number int, s
 		HTMLURL     string `json:"html_url"`
 		SubmittedAt string `json:"submitted_at"`
 	}
-	if err := get(fmt.Sprintf("pulls/%d/reviews", number), &reviews); err != nil {
+	if err := get(fmt.Sprintf("pulls/%d/reviews", number), false, &reviews); err != nil {
 		return nil, err
 	}
 	for _, r := range reviews {
@@ -526,7 +531,7 @@ func (s *Service) PRFeedback(ctx context.Context, upstream string, number int, s
 		HTMLURL      string `json:"html_url"`
 		CreatedAt    string `json:"created_at"`
 	}
-	if err := get(fmt.Sprintf("pulls/%d/comments", number), &inline); err != nil {
+	if err := get(fmt.Sprintf("pulls/%d/comments", number), true, &inline); err != nil {
 		return nil, err
 	}
 	for _, c := range inline {
@@ -543,7 +548,7 @@ func (s *Service) PRFeedback(ctx context.Context, upstream string, number int, s
 		HTMLURL   string `json:"html_url"`
 		CreatedAt string `json:"created_at"`
 	}
-	if err := get(fmt.Sprintf("issues/%d/comments", number), &comments); err != nil {
+	if err := get(fmt.Sprintf("issues/%d/comments", number), true, &comments); err != nil {
 		return nil, err
 	}
 	for _, c := range comments {
