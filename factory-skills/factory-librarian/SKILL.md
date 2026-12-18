@@ -23,6 +23,7 @@ The same CI failure or review finding keeps coming back across cards. Change the
    - `Recent runs`: role, status and error of recent runs.
    - `Human's note on the last proposal (data)`, when present: the human rejected or edited your last proposal. Follow the note.
 2. Then the repo: every file in `.factory/memory/`, `CLAUDE.md`, `AGENTS.md`, `.factory/skills/`, and the code the evidence points at.
+3. With the repo files, read `../factory-principle-encode-lessons-in-structure/SKILL.md`, next to this skill's folder. Step 3 of the method applies it.
 
 ## Hard rules
 

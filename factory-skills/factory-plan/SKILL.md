@@ -17,7 +17,18 @@ Turn one card into a plan an implementer can follow in one fresh session, and a 
 
 You run once, alone, with read-only tools and WebSearch. The factory renders your JSON into `plan.md`, so you write no files.
 
-Support skills sit next to this one. When a step names one, read `../<name>/SKILL.md`.
+Principles sit next to this skill's folder, at `../factory-principle-<name>/SKILL.md`. The steps below name them but only sum them up.
+
+In your first turn, read these together with the context pack: `prove-it-works`, `foundational-thinking`, `model-the-domain`, `redesign-from-first-principles`, `laziness-protocol`, `subtract-before-you-add`, `sequence-verifiable-units`, `test-behavior-not-implementation`.
+
+Read these as well when they apply:
+
+- `make-operations-idempotent`: the card adds a command, job, migration or loop that can crash, restart or be retried.
+- `separate-before-serializing-shared-state`: two actors can write the same file, row, key or state object.
+- `migrate-callers-then-delete-legacy-apis`: the card replaces an internal API that still has callers.
+- `outcome-oriented-execution`: the card is one phase of a rewrite or migration.
+- `exhaust-the-design-space`: the card needs a UI interaction or architecture choice with no precedent in the repo. You cannot build prototypes, so compare two or three designs in the plan and say why you picked one.
+- `never-block-on-the-human`: before you put anything in `questions`. Ask only what you cannot decide and reverse later.
 
 ## Work in few turns
 

@@ -53,6 +53,8 @@ factory-skills/
 
 The role skills adapt [mattpocock/skills](https://github.com/mattpocock/skills) and pstack ([cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack), Lauren Tan) into non-interactive, single-shot versions; both are MIT, credited in `THIRD_PARTY_NOTICES.md`. Read-only roles return questions in their JSON output; edit roles write `.factory/run/<run-id>/questions.json`.
 
+The principles set `disable-model-invocation`, so agents never load them as skills. Each role skill lists the principles to read with the Read tool, either in the first turn or when a stated condition applies. The role's steps only sum them up. `guard-the-context-window` is linked but no role reads it, because roles have no subagents to hand bulk work to.
+
 Each `SKILL.md` has `name` and `description` frontmatter, which both CLIs require or recommend. Claude-only fields (`allowed-tools`, `context: fork`) are ignored by Codex, so tool limits are set by the adapter's command line, not the skill.
 
 ## Adapter contract
