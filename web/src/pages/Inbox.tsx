@@ -9,6 +9,7 @@ import { Markdown } from "../components/Markdown";
 import { useToast } from "../components/Toast";
 import { Badge, Button, cx, Disclosure, EmptyState, ErrorNote, Facts, Loading, type Tone } from "../components/ui";
 import { useHotkeys, useProjectId } from "../hooks";
+import { composeAnswers, gateQuestions, questionLabel } from "../lib/answers";
 import { humanize, timeAgo } from "../lib/format";
 import { GATE_LABEL, gateButtons, gateCause, gateDetail, gateEvidence, gateHasDetail, gateHeadline, gateReason, repeatsSummary, type Evidence, type GateButton } from "../lib/gates";
 
@@ -109,13 +110,21 @@ function GateDetail({ gate, listed, approveRef }: { gate: Gate; listed?: Card; a
   const fetched = useCard(listed ? undefined : (gate.card_id ?? undefined));
   const toast = useToast();
   const [note, setNote] = useState("");
+  const questions = gateQuestions(gate.payload);
+  const [answers, setAnswers] = useState<string[]>(() => questions.map(() => ""));
   const evidence = gateEvidence(gate.kind);
 
   const decide = useDecideGate<DecideGateVars & { label: string }>({
     onSuccess: (_g, { label }) => toast(`${label}: done`, "ok"),
   });
   const decideWith = (b: GateButton) =>
-    decide.mutate({ id: gate.id, approve: b.decision === "approve", action: b.action, note, label: b.label });
+    decide.mutate({
+      id: gate.id,
+      approve: b.decision === "approve",
+      action: b.action,
+      note: composeAnswers(questions, answers, note),
+      label: b.label,
+    });
 
   // `a` approves with the gate's primary action.
   useLayoutEffect(() => {
@@ -153,14 +162,29 @@ function GateDetail({ gate, listed, approveRef }: { gate: Gate; listed?: Card; a
         </div>
         <h2 className="text-xl font-semibold tracking-tight">{heading}</h2>
         {gate.summary && (gateHasDetail(gate.summary) || gateReason(gate.summary, Infinity) !== heading) && <Why summary={gate.summary} />}
-        <PayloadFacts payload={gate.payload} summary={gate.summary} />
+        <PayloadFacts payload={questions.length ? { ...gate.payload, questions: undefined } : gate.payload} summary={gate.summary} />
       </header>
+
+      {questions.length > 0 && (
+        <QuestionAnswers
+          questions={questions}
+          answers={answers}
+          onChange={(i, v) => setAnswers((a) => a.map((x, j) => (j === i ? v : x)))}
+        />
+      )}
 
       <section className="sticky top-0 z-10 rounded-xl border border-line bg-surface/95 p-3 shadow-card backdrop-blur">
         <textarea
           rows={2}
           className="mb-3"
-          placeholder={noteUsed ? "Note: a hint or comment handed back with your decision" : "Note (optional), recorded with your decision"}
+          aria-label={questions.length ? "Anything else" : "Note"}
+          placeholder={
+            questions.length
+              ? "Anything else (optional): sent after your answers"
+              : noteUsed
+                ? "Note: a hint or comment handed back with your decision"
+                : "Note (optional), recorded with your decision"
+          }
           value={note}
           onChange={(e) => setNote(e.target.value)}
         />
@@ -311,16 +335,64 @@ const isInternalId = (k: string) => k === "id" || k.endsWith("_id");
 /** One prose line of a payload list (an agent's question, say). A leading
  * "BLOCKING:" or "NON-BLOCKING, …:" label becomes a badge above the text. */
 function ProseItem({ text }: { text: string }) {
-  const m = /^(NON-BLOCKING|BLOCKING)\b[^:]{0,40}:\s*/.exec(text);
+  const q = questionLabel(text);
   return (
     <li className="py-2 [overflow-wrap:anywhere] first:pt-0 last:pb-0">
-      {m && (
-        <Badge tone={m[1] === "BLOCKING" ? "warn" : "neutral"} className="mb-1">
-          {m[1] === "BLOCKING" ? "Blocking" : "Non-blocking"}
-        </Badge>
-      )}
-      <p className="whitespace-pre-wrap">{m ? text.slice(m[0].length) : text}</p>
+      {q.blocking !== undefined && <BlockingBadge blocking={q.blocking} className="mb-1" />}
+      <p className="whitespace-pre-wrap">{q.text}</p>
     </li>
+  );
+}
+
+function BlockingBadge({ blocking, className }: { blocking: boolean; className?: string }) {
+  return (
+    <Badge tone={blocking ? "warn" : "neutral"} className={className}>
+      {blocking ? "Blocking" : "Non-blocking"}
+    </Badge>
+  );
+}
+
+/** One answer box per agent question; the answers go back together as the decision note. */
+function QuestionAnswers({ questions, answers, onChange }: { questions: string[]; answers: string[]; onChange: (i: number, v: string) => void }) {
+  const done = answers.filter((a) => a.trim()).length;
+  return (
+    <section aria-label="Questions" className="flex flex-col gap-3">
+      <div className="flex items-baseline gap-2">
+        <h3 className="text-sm font-semibold">
+          {questions.length === 1 ? "Question" : `Questions (${questions.length})`}
+        </h3>
+        <span className={cx("text-xs tabular-nums", done === questions.length ? "text-ok" : "text-ink-faint")}>
+          {done} of {questions.length} answered
+        </span>
+        <span className="flex-1" />
+        <span className="text-xs text-ink-faint">Unanswered questions are left out of the reply.</span>
+      </div>
+      <ol className="flex flex-col gap-3">
+        {questions.map((raw, i) => {
+          const q = questionLabel(raw);
+          return (
+            <li key={i} className="rounded-xl border border-line bg-surface p-4 shadow-card">
+              <div className="mb-2.5 flex items-start gap-3">
+                <span className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-warn-soft text-[11px] font-semibold text-warn">
+                  {i + 1}
+                </span>
+                <div className="min-w-0 flex-1 text-[14px] leading-relaxed [overflow-wrap:anywhere]">
+                  {q.blocking !== undefined && <BlockingBadge blocking={q.blocking} className="mr-2 align-[1px]" />}
+                  <span className="whitespace-pre-wrap">{q.text}</span>
+                </div>
+              </div>
+              <textarea
+                rows={2}
+                aria-label={`Answer to question ${i + 1}`}
+                placeholder="Your answer"
+                value={answers[i]}
+                onChange={(e) => onChange(i, e.target.value)}
+              />
+            </li>
+          );
+        })}
+      </ol>
+    </section>
   );
 }
 
@@ -330,7 +402,9 @@ function ProseItem({ text }: { text: string }) {
  */
 function PayloadFacts({ payload, summary }: { payload: Record<string, unknown> | undefined; summary: string }) {
   if (!payload) return null;
-  const entries = Object.entries(payload).filter(([k, v]) => !isInternalId(k) && !(typeof v === "string" && repeatsSummary(v, summary)));
+  const entries = Object.entries(payload).filter(
+    ([k, v]) => v !== undefined && !isInternalId(k) && !(typeof v === "string" && repeatsSummary(v, summary)),
+  );
   const facts: [ReactNode, ReactNode][] = [];
   const rest: [string, unknown][] = [];
   for (const [k, v] of entries) {

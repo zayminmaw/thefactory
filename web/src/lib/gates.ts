@@ -27,7 +27,7 @@ export function gateButtons(kind: GateKind): GateButton[] {
   switch (kind) {
     case "spec_questions":
       return [
-        b("Re-check", "approve", "", "Your note is the answer; the Spec Checker runs again with it", { primary: true, usesNote: true }),
+        b("Re-check", "approve", "", "Your answers and note go back to the Spec Checker, which runs again with them", { primary: true, usesNote: true }),
         b("Re-check, allow protected paths", "approve", "allow_protected", "As Re-check, and this card may edit protected paths (.factory/, CI config)", {
           usesNote: true,
         }),

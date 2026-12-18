@@ -7,7 +7,8 @@ import { BACKEND_STATE_LABEL, BACKEND_TONE, BackendDot } from "../components/Bad
 import { IconCheck, IconCopy, IconPlus, IconRefresh, IconTerminal, IconX } from "../components/icons";
 import { SignInTerminal, type TerminalCmd } from "../components/Terminal";
 import { useToast } from "../components/Toast";
-import { Badge, Button, Callout, cx, ErrorNote, Facts, Field, IconButton, Loading, Page, PageHeader, Panel, Switch } from "../components/ui";
+import { Badge, Button, Callout, cx, ErrorNote, Facts, Field, IconButton, Loading, Page, PageHeader, Panel, Switch, Tabs } from "../components/ui";
+import { useTabParam } from "../hooks";
 import { describeError } from "../lib/errors";
 import { dateTime, timeAgo } from "../lib/format";
 import { GitHubTokenPanel } from "../components/GitHub";
@@ -15,10 +16,18 @@ import { GitHubTokenPanel } from "../components/GitHub";
 const DEFAULT_ACCOUNT = "default";
 const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
+const SETTINGS_TABS = [
+  { id: "agents", label: "Agents" },
+  { id: "models", label: "Models" },
+  { id: "limits", label: "Limits" },
+  { id: "github", label: "GitHub" },
+  { id: "server", label: "Server" },
+] as const;
+type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
+const SETTINGS_TAB_IDS = SETTINGS_TABS.map((t) => t.id);
+
 export function Agents() {
-  const backends = useBackends();
-  const qc = useQueryClient();
-  const [term, setTerm] = useState<TerminalCmd | null>(null);
+  const [tab, setTab] = useTabParam<SettingsTab>(SETTINGS_TAB_IDS);
 
   return (
     <Page>
@@ -26,15 +35,28 @@ export function Agents() {
         title="Agents and settings"
         description="The CLIs that do the work, and the factory-wide settings they run with. Sign-in happens in each vendor's own flow; thefactory never sees your credentials."
       />
+      <Tabs tabs={SETTINGS_TABS} value={tab} onChange={setTab} className="-mt-2" />
+      {tab === "agents" && <AgentsTab />}
+      {tab === "github" && <GitHubTokenPanel />}
+      {/* Always mounted, so unsaved model and limit edits survive switching tabs. */}
+      <SettingsSection tab={tab} onTab={setTab} />
+    </Page>
+  );
+}
+
+function AgentsTab() {
+  const backends = useBackends();
+  const qc = useQueryClient();
+  const [term, setTerm] = useState<TerminalCmd | null>(null);
+  return (
+    <>
       <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {backends.isPending ? (
           <Loading />
         ) : backends.error ? (
           <ErrorNote error={backends.error} />
         ) : (
-          backends.data.map((b) => (
-            <BackendCard key={b.name} b={b} term={term} onTerm={setTerm} />
-          ))
+          backends.data.map((b) => <BackendCard key={b.name} b={b} term={term} onTerm={setTerm} />)
         )}
       </section>
       {backends.data && backends.data.length > 0 && backends.data.every((b) => !b.enabled) && (
@@ -58,9 +80,7 @@ export function Agents() {
           <SignInTerminal key={term} cmd={term} onExit={() => qc.invalidateQueries({ queryKey: qk.backends })} />
         </Panel>
       )}
-      <GitHubTokenPanel />
-      <SettingsSection />
-    </Page>
+    </>
   );
 }
 
@@ -117,24 +137,20 @@ function BackendCard({ b, term, onTerm }: { b: Backend; term: TerminalCmd | null
           />
         </div>
       </div>
-      <div>
-        <div className="mb-1.5 flex items-center justify-between text-xs">
-          <span className="text-ink-muted">Running</span>
-          <span className="font-medium tabular-nums">
-            {b.running} / {b.limit}
-          </span>
-        </div>
-        <div className="h-1.5 rounded-full bg-accent-soft">
+      <div className="flex items-center gap-3 text-xs">
+        <span className="text-ink-muted">Running</span>
+        <div className="h-1.5 flex-1 rounded-full bg-accent-soft">
           <div className="h-1.5 rounded-full bg-accent transition-[width]" style={{ width: `${usage * 100}%` }} />
         </div>
+        <span className="font-medium tabular-nums">
+          {b.running} of {b.limit}
+        </span>
       </div>
-      <Facts
-        items={[
-          ["Detail", b.detail || "–"],
-          ["Last check", b.checked_at ? timeAgo(b.checked_at) : "never"],
-          ...(b.rate_limited_until ? ([["Limited until", dateTime(b.rate_limited_until)]] as [string, string][]) : []),
-        ]}
-      />
+      <div className="flex flex-col gap-1 text-[13px]">
+        <p className="break-words text-ink">{b.detail || "No detail"}</p>
+        <p className="text-xs text-ink-faint">{b.checked_at ? `Last checked ${timeAgo(b.checked_at)}` : "Never checked"}</p>
+        {b.rate_limited_until ? <p className="text-xs font-medium text-warn">Usage limited until {dateTime(b.rate_limited_until)}</p> : null}
+      </div>
       <AccountPicker b={b} onSwitch={() => termOpen && onTerm(null)} />
       {b.sign_in && (
         <div className="flex flex-col gap-2 border-t border-line pt-4">
@@ -207,7 +223,7 @@ function AccountPicker({ b, onSwitch }: { b: Backend; onSwitch: () => void }) {
 
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4 text-[13px]">
-      <span className="w-20 text-xs text-ink-muted">Account</span>
+      <span className="text-xs text-ink-muted">Account</span>
       {adding ? (
         <>
           <input
@@ -230,7 +246,7 @@ function AccountPicker({ b, onSwitch }: { b: Backend; onSwitch: () => void }) {
       ) : (
         <>
           <select
-            className="h-7 py-0 text-[13px]"
+            className="h-7 w-auto min-w-32 py-0 text-[13px]"
             aria-label={`${b.name} account`}
             value={acc.active}
             disabled={save.isPending || settings.isPending}
@@ -266,15 +282,19 @@ const TIER_HINT: Record<string, string> = {
 
 type Grid = Record<string, Record<string, string>>;
 
-function SettingsSection() {
+function SettingsSection({ tab, onTab }: { tab: SettingsTab; onTab: (t: SettingsTab) => void }) {
   const settings = useSettings();
-  if (settings.isPending) return <Loading what="settings" />;
-  if (settings.error) return <ErrorNote error={settings.error} />;
+  // The Agents and GitHub tabs have their own loading states.
+  const mine = tab !== "agents" && tab !== "github";
+  if (settings.isPending) return mine ? <Loading what="settings" /> : null;
+  if (settings.error) return mine ? <ErrorNote error={settings.error} /> : null;
   // The agent switches and account pickers also save settings; keep them from resetting unsaved edits here.
-  return <SettingsForm key={JSON.stringify({ ...settings.data, disabled_backends: undefined, accounts: undefined })} s={settings.data} />;
+  return (
+    <SettingsForm key={JSON.stringify({ ...settings.data, disabled_backends: undefined, accounts: undefined })} s={settings.data} tab={tab} onTab={onTab} />
+  );
 }
 
-function SettingsForm({ s }: { s: Settings }) {
+function SettingsForm({ s, tab, onTab }: { s: Settings; tab: SettingsTab; onTab: (t: SettingsTab) => void }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [perBackend, setPerBackend] = useState(s.concurrency.per_backend);
@@ -299,85 +319,103 @@ function SettingsForm({ s }: { s: Settings }) {
   if (JSON.stringify(clean(models)) !== JSON.stringify(clean(s.models))) body.models = clean(models);
   if (JSON.stringify(clean(efforts)) !== JSON.stringify(clean(s.efforts))) body.efforts = clean(efforts);
   const dirty = Object.keys(body).length > 0;
+  const modelsDirty = !!(body.models || body.efforts);
+  const limitsDirty = !!(body.concurrency || body.stall_minutes !== undefined);
+  const dirtyTabs = SETTINGS_TABS.filter((t) => (t.id === "models" && modelsDirty) || (t.id === "limits" && limitsDirty));
   const clamp = (n: number) => Math.max(1, Math.min(8, Math.round(n) || 1));
   const setCell = (set: (f: (g: Grid) => Grid) => void, b: string, t: string, v: string) => set((g) => ({ ...g, [b]: { ...g[b], [t]: v } }));
 
   return (
     <>
-      <Panel
-        title="Models and effort"
-        description="Roles name a tier, not a model. Pick each tier's model and reasoning effort per backend; blank uses the CLI's default. A role can override effort in factory.yaml (roles.<role>.effort)."
-        bodyClassName="p-0"
-      >
-        <div className="overflow-x-auto">
-          <table className="w-full text-[13px]">
-            <thead className="text-left text-xs text-ink-muted">
-              <tr className="border-b border-line">
-                <th className="w-48 px-4 py-2.5 font-medium">Tier</th>
-                {backends.map((b) => (
-                  <th key={b} className="px-4 py-2.5 font-medium">
-                    {b}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {s.tiers.map((t) => (
-                <tr key={t}>
-                  <td className="px-4 py-3 align-top">
-                    <div className="font-medium capitalize">{t}</div>
-                    <div className="text-xs text-ink-faint">{TIER_HINT[t]}</div>
-                  </td>
+      {tab === "models" && (
+        <Panel
+          title="Models and effort"
+          description="Roles name a tier, not a model. Pick each tier's model and reasoning effort per backend; blank uses the CLI's default. A role can override effort in factory.yaml (roles.<role>.effort)."
+          bodyClassName="p-0"
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full text-[13px]">
+              <thead className="text-left text-xs text-ink-muted">
+                <tr className="border-b border-line">
+                  <th className="w-60 px-4 py-2.5 font-medium">Tier</th>
                   {backends.map((b) => (
-                    <td key={b} className="px-4 py-3">
-                      <div className="grid grid-cols-[1fr_8.5rem] gap-2">
-                        <input
-                          className="h-8 py-0 font-mono text-[13px]"
-                          aria-label={`${b} ${t} model`}
-                          placeholder="CLI default"
-                          value={models[b]?.[t] ?? ""}
-                          onChange={(e) => setCell(setModels, b, t, e.target.value)}
-                        />
-                        <select
-                          className="h-8 py-0 text-[13px]"
-                          aria-label={`${b} ${t} effort`}
-                          value={efforts[b]?.[t] ?? ""}
-                          onChange={(e) => setCell(setEfforts, b, t, e.target.value)}
-                        >
-                          <option value="">Default effort</option>
-                          {(s.effort_levels[b] ?? []).map((l) => (
-                            <option key={l} value={l}>
-                              {l}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </td>
+                    <th key={b} className="px-4 py-2.5 font-medium">
+                      {b}
+                    </th>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Panel>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {s.tiers.map((t) => (
+                  <tr key={t}>
+                    <td className="px-4 py-3 align-top">
+                      <div className="font-medium capitalize">{t}</div>
+                      <div className="text-xs text-ink-faint">{TIER_HINT[t]}</div>
+                    </td>
+                    {backends.map((b) => (
+                      <td key={b} className="px-4 py-3">
+                        <div className="grid grid-cols-[1fr_8.5rem] gap-2">
+                          <input
+                            className="h-8 py-0 font-mono text-[13px]"
+                            aria-label={`${b} ${t} model`}
+                            placeholder="CLI default"
+                            value={models[b]?.[t] ?? ""}
+                            onChange={(e) => setCell(setModels, b, t, e.target.value)}
+                          />
+                          <select
+                            className="h-8 py-0 text-[13px]"
+                            aria-label={`${b} ${t} effort`}
+                            value={efforts[b]?.[t] ?? ""}
+                            onChange={(e) => setCell(setEfforts, b, t, e.target.value)}
+                          >
+                            <option value="">Default effort</option>
+                            {(s.effort_levels[b] ?? []).map((l) => (
+                              <option key={l} value={l}>
+                                {l}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      )}
 
-      <Panel title="Concurrency" description="Limits apply across all projects on this factory.">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <Field label="Runs per backend" hint="1–8 agent runs at once on each CLI">
-            <input type="number" min={1} max={8} value={perBackend} onChange={(e) => setPerBackend(clamp(Number(e.target.value)))} />
-          </Field>
-          <Field label="Build slots" hint="1–8 CI and preview jobs at once">
-            <input type="number" min={1} max={8} value={build} onChange={(e) => setBuild(clamp(Number(e.target.value)))} />
-          </Field>
-          <Field label="Stall after (minutes)" hint="A run with no output this long is stopped">
-            <input type="number" min={1} value={stall} onChange={(e) => setStall(Math.max(1, Number(e.target.value) || 1))} />
-          </Field>
-        </div>
-      </Panel>
+      {tab === "limits" && (
+        <Panel title="Concurrency" description="Limits apply across all projects on this factory.">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <Field label="Runs per backend" hint="1–8 agent runs at once on each CLI">
+              <input type="number" min={1} max={8} value={perBackend} onChange={(e) => setPerBackend(clamp(Number(e.target.value)))} />
+            </Field>
+            <Field label="Build slots" hint="1–8 CI and preview jobs at once">
+              <input type="number" min={1} max={8} value={build} onChange={(e) => setBuild(clamp(Number(e.target.value)))} />
+            </Field>
+            <Field label="Stall after (minutes)" hint="A run with no output this long is stopped">
+              <input type="number" min={1} value={stall} onChange={(e) => setStall(Math.max(1, Number(e.target.value) || 1))} />
+            </Field>
+          </div>
+        </Panel>
+      )}
 
-      <div className="sticky bottom-0 z-10 flex items-center justify-end gap-3 rounded-xl border border-line bg-surface/95 px-4 py-3 shadow-card backdrop-blur">
-        <span className="mr-auto text-xs text-ink-muted">{dirty ? "You have unsaved changes." : "All settings saved."}</span>
-        {dirty && (
+      {dirty && (
+        <div className="sticky bottom-0 z-10 flex items-center justify-end gap-3 rounded-xl border border-accent-line bg-surface/95 px-4 py-3 shadow-card backdrop-blur">
+          <span className="mr-auto text-xs text-ink-muted">
+            Unsaved changes in{" "}
+            {dirtyTabs.map((t, i) => (
+              <span key={t.id}>
+                {i > 0 && " and "}
+                <button type="button" className="cursor-pointer font-medium text-accent hover:underline" onClick={() => onTab(t.id)}>
+                  {t.label}
+                </button>
+              </span>
+            ))}
+            .
+          </span>
           <Button
             variant="ghost"
             onClick={() => {
@@ -390,31 +428,38 @@ function SettingsForm({ s }: { s: Settings }) {
           >
             Discard
           </Button>
-        )}
-        <Button variant="primary" disabled={!dirty || save.isPending} onClick={() => save.mutate(body)}>
-          {save.isPending ? "Saving…" : "Save settings"}
-        </Button>
-      </div>
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(body)}>
+            {save.isPending ? "Saving…" : "Save settings"}
+          </Button>
+        </div>
+      )}
 
-      <Panel title="Server" description="Read from /data/settings.yaml. Edit the file and restart to change these.">
-        <Facts
-          items={[
-            ["Port", String(s.port)],
-            ["Preview ports", `${s.preview_ports.from}–${s.preview_ports.to}`],
-            [
-              "Retention",
-              `runs ${s.retention.runs_days}d · events ${s.retention.events_days}d · signatures ${s.retention.signatures_days}d · worktrees ${s.retention.worktree_hours}h`,
-            ],
-            ["Docker socket", s.docker_socket ? "enabled (grants host-level Docker control)" : "off"],
-            ["Network", s.exposed ? "exposed beyond this machine" : "127.0.0.1 only"],
-          ]}
-        />
-        {s.docker_socket && (
-          <Callout tone="warn" className="mt-4">
-            The Docker socket is mounted. Agents can control the host&apos;s Docker.
-          </Callout>
-        )}
-      </Panel>
+      {tab === "server" && (
+        <Panel title="Server" description="Read from /data/settings.yaml. Edit the file and restart to change these.">
+          <Facts
+            items={[
+              ["Port", String(s.port)],
+              ["Preview ports", `${s.preview_ports.from}–${s.preview_ports.to}`],
+              [
+                "Retention",
+                <ul className="flex flex-col gap-0.5">
+                  <li>Runs: {s.retention.runs_days} days</li>
+                  <li>Events: {s.retention.events_days} days</li>
+                  <li>Failure signatures: {s.retention.signatures_days} days</li>
+                  <li>Worktrees: {s.retention.worktree_hours} hours</li>
+                </ul>,
+              ],
+              ["Docker socket", s.docker_socket ? "enabled (grants host-level Docker control)" : "off"],
+              ["Network", s.exposed ? "exposed beyond this machine" : "127.0.0.1 only"],
+            ]}
+          />
+          {s.docker_socket && (
+            <Callout tone="warn" className="mt-4">
+              The Docker socket is mounted. Agents can control the host&apos;s Docker.
+            </Callout>
+          )}
+        </Panel>
+      )}
     </>
   );
 }

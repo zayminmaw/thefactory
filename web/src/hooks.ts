@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { useParams } from "react-router";
+import { useParams, useSearchParams } from "react-router";
 import { useProjects } from "./api/queries";
 
 export function useProjectId(): number | undefined {
@@ -12,6 +12,14 @@ export function useProject() {
   const id = useProjectId();
   const projects = useProjects();
   return projects.data?.find((p) => p.id === id);
+}
+
+/** The page's tab, kept in the URL as ?tab= (absent for the first, default tab). */
+export function useTabParam<T extends string>(ids: readonly T[]): [T, (t: T) => void] {
+  const [params, setParams] = useSearchParams();
+  const tab = ids.find((t) => t === params.get("tab")) ?? ids[0];
+  const setTab = (t: T) => setParams(t === ids[0] ? {} : { tab: t }, { replace: true });
+  return [tab, setTab];
 }
 
 function typingIn(target: EventTarget | null): boolean {
