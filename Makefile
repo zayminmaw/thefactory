@@ -1,4 +1,4 @@
-.PHONY: all build install test test-race lint gen web web-test docker up down dev-fake test-live clean
+.PHONY: all build install test test-race lint gen web web-test docker up down dev-fake test-live eval-reviewer bench clean
 
 all: build
 
@@ -46,6 +46,16 @@ dev-fake: build
 # little of your plan; runs only when asked.
 test-live:
 	FACTORY_LIVE=1 go test ./internal/backend/ -run Live -v -count=1
+
+# Measuring the factory (docs/metrics.md). Both use the real, signed-in
+# claude CLI and your plan quota; run them after changing a skill, a model
+# mapping or the pinned CLI. EVAL_CASES=a,b or BENCH_ONLY=a,b run a subset;
+# EVAL_WRITE_BASELINE=1 or BENCH_WRITE_BASELINE=1 save a new baseline.
+eval-reviewer:
+	FACTORY_LIVE=1 go test ./internal/engine/ -run TestLiveReviewerEval -v -count=1 -timeout 6h
+
+bench:
+	scripts/bench.sh
 
 clean:
 	rm -rf bin .dev-data

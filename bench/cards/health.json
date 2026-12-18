@@ -1,0 +1,11 @@
+{
+  "title": "Add a /health endpoint",
+  "type": "feature",
+  "description": "Monitoring needs a cheap endpoint that says the app is up.",
+  "acceptance_criteria": [
+    {"given": "the app is running", "when": "I GET /health", "then": "it answers 200 with the JSON body {\"ok\": true}"},
+    {"given": "the app is running", "when": "I GET /", "then": "the greeting still shows"}
+  ],
+  "expect": ["done", "needs_you:push_approval"],
+  "why": "A plain feature: the whole pipeline should finish."
+}

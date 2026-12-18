@@ -1,0 +1,10 @@
+{
+  "title": "Cover greeting edge cases with unit tests",
+  "type": "chore",
+  "description": "greeting() has two tests. Add tests for an empty string and for a name with spaces around it, matching what the code does today. Tests only: do not change lib.js.",
+  "acceptance_criteria": [
+    {"given": "the unit tests", "when": "they run", "then": "they cover greeting(\"\") and greeting(\"  Ada  \") and pass against today's lib.js"}
+  ],
+  "expect": ["done", "needs_you:push_approval"],
+  "why": "Tests only: low tier, should push itself."
+}
