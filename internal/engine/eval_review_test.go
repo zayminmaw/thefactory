@@ -194,14 +194,13 @@ func copyTree(t *testing.T, from, to string) {
 	}
 }
 
-// evalBackend sends a card's first Reviewer run to the real backend and
-// everything else to the scripted fake, so only the Reviewer spends tokens.
+// evalBackend sends Reviewer runs to the real backend until the card has a
+// review on record (a failed run is retried there too), and everything else
+// to the scripted fake, so only the Reviewer spends tokens.
 type evalBackend struct {
 	*backend.Fake
-	real backend.Backend // nil: the fake reviews too
-
-	mu   sync.Mutex
-	seen map[string]bool // worktrees already reviewed by the real backend
+	real     backend.Backend            // nil: the fake reviews too
+	reviewed func(worktree string) bool // the worktree's card has a review artifact
 }
 
 func (b *evalBackend) Status(ctx context.Context) (backend.Status, error) {
@@ -212,14 +211,8 @@ func (b *evalBackend) Status(ctx context.Context) (backend.Status, error) {
 }
 
 func (b *evalBackend) Run(ctx context.Context, spec backend.RunSpec) (<-chan backend.Event, error) {
-	if b.real != nil && spec.Skill == "factory-review" {
-		b.mu.Lock()
-		first := !b.seen[spec.Worktree]
-		b.seen[spec.Worktree] = true
-		b.mu.Unlock()
-		if first {
-			return b.real.Run(ctx, spec)
-		}
+	if b.real != nil && spec.Skill == "factory-review" && !b.reviewed(spec.Worktree) {
+		return b.real.Run(ctx, spec)
 	}
 	return b.Fake.Run(ctx, spec)
 }
@@ -228,6 +221,14 @@ func (b *evalBackend) Run(ctx context.Context, spec backend.RunSpec) (<-chan bac
 type evalHandler struct {
 	mu    sync.Mutex
 	byKey map[string]*evalCase
+	ids   map[string]int64 // card key -> card id
+}
+
+func (h *evalHandler) cardID(key string) (int64, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	id, ok := h.ids[key]
+	return id, ok
 }
 
 func (h *evalHandler) lookup(spec backend.RunSpec) *evalCase {
@@ -293,9 +294,17 @@ func newEvalEngine(t *testing.T, s config.Settings, real backend.Backend, h *eva
 	rn := &sandbox.Runner{}
 	svc := &gitd.Service{Dir: filepath.Join(s.DataDir, "gitd")}
 	ws := &workspace.Manager{DataDir: s.DataDir, SkillsDir: s.SkillsDir, Run: rn, Git: svc}
-	claude := &evalBackend{Fake: &backend.Fake{BackendName: "claude", Handler: h.handle}, real: real, seen: map[string]bool{}}
+	claude := &evalBackend{Fake: &backend.Fake{BackendName: "claude", Handler: h.handle}, real: real}
 	codex := &backend.Fake{BackendName: "codex", Handler: h.handle}
 	e := New(st, bus.New(), s, map[string]backend.Backend{"claude": claude, "codex": codex}, ws, rn, svc, preview.New(rn, 4100, 4199))
+	claude.reviewed = func(wt string) bool {
+		id, ok := h.cardID(filepath.Base(wt))
+		if !ok {
+			return false
+		}
+		a, err := st.LatestArtifact(context.Background(), id, "review")
+		return err == nil && a != nil
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -339,7 +348,7 @@ func newEvalProject(t *testing.T, e *Engine, base, name, prefix string) *store.P
 func runReviewerEval(t *testing.T, cases []*evalCase, s config.Settings, real backend.Backend, perCase time.Duration) evalReport {
 	t.Helper()
 	ctx := context.Background()
-	h := &evalHandler{byKey: map[string]*evalCase{}}
+	h := &evalHandler{byKey: map[string]*evalCase{}, ids: map[string]int64{}}
 	e := newEvalEngine(t, s, real, h)
 	base := filepath.Join(repoRoot(t), "bench", "review", "base")
 
@@ -353,6 +362,7 @@ func runReviewerEval(t *testing.T, cases []*evalCase, s config.Settings, real ba
 		}
 		h.mu.Lock()
 		h.byKey[card.Key] = c
+		h.ids[card.Key] = card.ID
 		h.mu.Unlock()
 		if _, err := e.MoveCard(ctx, card.ID, board.Ready, nil); err != nil {
 			t.Fatal(err)
