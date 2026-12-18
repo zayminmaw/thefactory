@@ -116,6 +116,57 @@ func TestSkillOverride(t *testing.T) {
 	}
 }
 
+// Runs in the clone link skills before each run, side by side: concurrent
+// calls must not fail, a correct link is left as it is, and no temporary
+// link is left behind.
+func TestLinkSkillsConcurrentAndIdempotent(t *testing.T) {
+	ctx := context.Background()
+	m, _, _ := setup(t, false)
+	dir := t.TempDir()
+	if err := m.LinkSkills(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, ".claude/skills/factory-review")
+	before, _ := os.Lstat(link)
+	errs := make(chan error, 8)
+	for range 8 {
+		go func() { errs <- m.LinkSkills(ctx, dir) }()
+	}
+	for range 8 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, _ := os.Lstat(link)
+	if !os.SameFile(before, after) {
+		t.Fatal("a correct link was replaced")
+	}
+	// Stale links are replaced, by concurrent callers too.
+	for range 20 {
+		os.Remove(link)
+		os.Symlink("/nowhere", link)
+		for range 8 {
+			go func() { errs <- m.LinkSkills(ctx, dir) }()
+		}
+		for range 8 {
+			if err := <-errs; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got, _ := os.Readlink(link); got != filepath.Join(m.SkillsDir, "factory-review") {
+		t.Fatalf("stale link not replaced: %s", got)
+	}
+	for _, sub := range []string{".claude/skills", ".agents/skills"} {
+		ents, _ := os.ReadDir(filepath.Join(dir, sub))
+		for _, e := range ents {
+			if filepath.Ext(e.Name()) == ".tmp" {
+				t.Fatalf("temporary link left: %s/%s", sub, e.Name())
+			}
+		}
+	}
+}
+
 // A broken clone must report an error, not "greenfield": the risk rules relax
 // for a repo without commits.
 func TestHasCommitsReportsGitFailure(t *testing.T) {

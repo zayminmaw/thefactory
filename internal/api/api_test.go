@@ -68,9 +68,11 @@ func newContract(t *testing.T) (*contract, string) {
 	t.Cleanup(func() { st.Close() })
 	s := config.DefaultSettings()
 	s.DataDir = filepath.Join(root, "data")
-	skills := filepath.Join(root, "skills")
-	os.MkdirAll(filepath.Join(skills, "factory-implement"), 0o755)
-	os.WriteFile(filepath.Join(skills, "factory-implement", "SKILL.md"), []byte("---\nname: factory-implement\n---\n"), 0o644)
+	// The real skills: a run whose role skill is not linked fails.
+	skills, err := filepath.Abs("../../factory-skills")
+	if err != nil {
+		t.Fatal(err)
+	}
 	rn := &sandbox.Runner{}
 	pusher := &gitd.Service{Dir: filepath.Join(s.DataDir, "gitd")}
 	ws := &workspace.Manager{DataDir: s.DataDir, SkillsDir: skills, Run: rn, Git: pusher}
