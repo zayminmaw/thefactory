@@ -60,6 +60,8 @@ func (s *Server) Router() http.Handler {
 		r.Post("/projects/{id}/onboard", s.background("onboard", e.Onboard))
 		r.Post("/projects/{id}/librarian", getStatus(http.StatusCreated, e.RunLibrarianNow))
 		r.Post("/projects/{id}/merges/check", get(e.CheckMergesNow))
+		r.Get("/projects/{id}/remote", get(e.Remote))
+		r.Post("/projects/{id}/remote/test", s.testRemote)
 		r.Get("/projects/{id}/cards", get(func(ctx context.Context, id int64) ([]*store.Card, error) { return st.ListCards(ctx, id) }))
 		r.Post("/projects/{id}/cards", s.createCard)
 		r.Get("/projects/{id}/metrics", get(e.Metrics))
@@ -88,6 +90,7 @@ func (s *Server) Router() http.Handler {
 		r.Post("/cards/{id}/cancel", act(invalidOnErr(e.CancelCardRun)))
 		r.Post("/cards/{id}/unlock-tests", act(e.UnlockTests))
 		r.Post("/cards/{id}/merged", act(e.MarkMergedByHand))
+		r.Get("/cards/{id}/pr", get(e.CardPRView))
 
 		r.Get("/artifacts/{id}", s.getArtifact)
 		r.Get("/artifacts/{id}/files/*", s.getArtifactFile)
@@ -108,6 +111,9 @@ func (s *Server) Router() http.Handler {
 
 		r.Get("/backends", s.listBackends)
 		r.Post("/backends/{name}/check", s.checkBackend)
+		r.Get("/github/token", s.githubToken)
+		r.Put("/github/token", s.setGitHubToken)
+		r.Delete("/github/token", s.clearGitHubToken)
 		r.Get("/settings", s.getSettings)
 		r.Patch("/settings", s.patchSettings)
 
@@ -313,15 +319,12 @@ func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) patchProject(w http.ResponseWriter, r *http.Request) {
 	withID(w, r, func(id int64) {
-		var body struct {
-			DefaultBranch  *string `json:"default_branch"`
-			HooksConfirmed *bool   `json:"hooks_confirmed"`
-		}
+		var body engine.ProjectPatch
 		if err := decode(r, &body); err != nil {
 			fail(w, err)
 			return
 		}
-		p, err := s.E.PatchProject(r.Context(), id, body.DefaultBranch, body.HooksConfirmed)
+		p, err := s.E.PatchProject(r.Context(), id, body)
 		if err != nil {
 			fail(w, err)
 			return
@@ -480,6 +483,42 @@ func (s *Server) moveCard(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, c)
 	})
+}
+
+func (s *Server) testRemote(w http.ResponseWriter, r *http.Request) {
+	withID(w, r, func(id int64) {
+		var body struct {
+			URL string `json:"url"`
+		}
+		if err := decode(r, &body); err != nil {
+			fail(w, err)
+			return
+		}
+		v, err := s.E.TestRemote(r.Context(), id, body.URL)
+		reply(w, http.StatusOK, v, err)
+	})
+}
+
+// GitHub token: status only; the token itself passes through once to gitd.
+func (s *Server) githubToken(w http.ResponseWriter, r *http.Request) {
+	st, err := s.E.GitHubToken(r.Context())
+	reply(w, http.StatusOK, st, err)
+}
+
+func (s *Server) setGitHubToken(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if err := decode(r, &body); err != nil {
+		fail(w, err)
+		return
+	}
+	st, err := s.E.SetGitHubToken(r.Context(), body.Token)
+	reply(w, http.StatusOK, st, err)
+}
+
+func (s *Server) clearGitHubToken(w http.ResponseWriter, r *http.Request) {
+	reply(w, http.StatusOK, map[string]bool{"ok": true}, s.E.ClearGitHubToken(r.Context()))
 }
 
 // startRunKit starts the project's app: card_id null runs the default

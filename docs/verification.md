@@ -22,7 +22,7 @@ Verification is the factory's sensor: automation can only be trusted as far as t
 3. **Preview.** Start the app's services (`run.services`, or else `preview.start`; see [data-model.md](data-model.md#factoryfactoryyaml-per-project-in-git)) on free ports from a pool (default 4100–4199), each after the one before is ready. The board shows the link; the preview stays up while the card waits in Needs you.
 4. **Playwright.** Run the Test Author's E2E tests (or the holdout set) against the preview, then a smoke suite (`preview.smoke`: pages load, no console errors, key routes return 200). The HTML report, traces and screenshots are saved and shown on the card.
 5. **Release step.** Writes a changelog entry from the card and diff (Keep a Changelog format, under `Unreleased`) as part of the branch.
-6. Push: low tier pushes its branch; medium and high go to Needs you for push approval. The user opens and merges the PR.
+6. Push: low tier pushes its branch; medium and high go to Needs you for push approval (dark factory mode skips it). With a GitHub token the factory opens the PR, and merges it when auto-merge applies; otherwise the user opens and merges it ([GitHub](github.md)).
 
 The image ships Playwright with Chromium only, to keep it small. Projects that need Firefox or WebKit can enable them in `factory.yaml`, which installs them in a cached volume.
 

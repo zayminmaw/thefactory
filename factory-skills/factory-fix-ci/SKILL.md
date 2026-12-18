@@ -1,5 +1,6 @@
 ---
 name: factory-fix-ci
+disable-model-invocation: true
 description: thefactory pipeline role (Fixer). Use only inside a thefactory run that invokes /factory-fix-ci or $factory-fix-ci with a context pack at .factory/run/<run-id>/context.md. Finds the root cause of one local CI failure on a card branch and lands one fix commit.
 ---
 <!--

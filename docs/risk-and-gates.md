@@ -4,7 +4,7 @@ The tier decides how much the human sees. Final tier = the higher of the Planner
 
 | Tier | Typical work | Plan approval | Push |
 | --- | --- | --- | --- |
-| Low | Copy, styles, small isolated fixes, tests only | No | Automatic when CI, Review and Verifying all pass |
+| Low | Copy, styles, small isolated fixes, tests only | No | Automatic when CI, Review and Verifying all pass. The factory merges the PR too when the project turns on auto-merge |
 | Medium | New feature inside existing modules, a few files | No | Gatekeeper approves in Needs you |
 | High | Auth, payments, data migrations, public APIs, dependencies, infra | Yes, before Building | Gatekeeper approves in Needs you |
 
@@ -20,11 +20,12 @@ Deterministic checks fail closed. If an input to the rules or guards cannot be r
 
 | Gate | Raised by | Human actions |
 | --- | --- | --- |
-| Spec questions | Spec Checker | Answer in the thread (returns to Ready and re-checks), or edit the card |
+| Spec questions | Spec Checker | Answer in the note and re-check (the note goes to the thread), re-check and allow protected paths for the card, or send it back to To do for edits |
 | Plan approval | High tier | Approve, edit `plan.md` and approve, or reject with a comment (re-plans) |
 | Push approval | Medium and high tier | Push, request changes (back to Building with the comment), or close |
 | Fixer exhausted | Building | Give a hint and retry, take over by hand, or close |
 | Review rounds exhausted | Review | Overrule the Reviewer, add a hint, or close |
 | Memory proposal | Librarian | Accept (opens a PR or commits), edit, or reject |
+| Merge blocked | The merge watcher, for an auto-merge PR | Try the merge again, or take the merge over (auto-merge off for the card) |
 
-Every gate shows the evidence on one screen: the card, the plan, the diff, CI output, review findings, the Playwright report and the preview link. Nothing reaches the default branch except through a PR the user opens and merges, so the user's own review is the final gate for every tier.
+Every gate shows the evidence on one screen: the card, the plan, the diff, CI output, review findings, the Playwright report and the preview link. Nothing reaches the default branch except through a PR. The user merges it, so their own review is the final gate, except for low-tier PRs in a project with auto-merge on, and for every PR in dark factory mode, which also skips plan and push approval and sends most agent questions to the Answerer ([GitHub](github.md#dark-factory-mode)).

@@ -21,6 +21,7 @@ const GATE_TONE: Record<GateKind, Tone> = {
   memory_proposal: "info",
   escalation: "err",
   setup_approval: "accent",
+  merge_blocked: "warn",
 };
 
 export function Inbox() {
@@ -107,7 +108,6 @@ function GateDetail({ gate, listed, approveRef }: { gate: Gate; listed?: Card; a
   const fetched = useCard(listed ? undefined : (gate.card_id ?? undefined));
   const toast = useToast();
   const [note, setNote] = useState("");
-  const buttons = gateButtons(gate.kind);
   const evidence = gateEvidence(gate.kind);
 
   const decide = useDecideGate<DecideGateVars & { label: string }>({
@@ -119,13 +119,16 @@ function GateDetail({ gate, listed, approveRef }: { gate: Gate; listed?: Card; a
   // `a` approves with the gate's primary action.
   useLayoutEffect(() => {
     const primary = buttons.find((b) => b.primary);
-    approveRef.current = () => primary && !decide.isPending && decideWith(primary);
+    approveRef.current = () => primary && !busy && decideWith(primary);
     return () => {
       approveRef.current = null;
     };
   });
 
   const c = listed ?? fetched.data;
+  // A card that already may edit protected paths needs no grant button.
+  const buttons = gateButtons(gate.kind).filter((b) => b.action !== "allow_protected" || !c?.allow_protected);
+  const busy = decide.isPending;
   const noteUsed = buttons.some((b) => b.usesNote);
   const heading = c?.title ?? gateHeadline(gate.summary);
   return (
@@ -167,7 +170,7 @@ function GateDetail({ gate, listed, approveRef }: { gate: Gate; listed?: Card; a
               variant={b.primary ? "primary" : b.danger ? "danger-ghost" : "secondary"}
               size="md"
               title={b.hint + (b.usesNote ? " (uses the note)" : "")}
-              disabled={decide.isPending}
+              disabled={busy}
               onClick={() => decideWith(b)}
             >
               {b.label}

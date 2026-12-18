@@ -2,8 +2,9 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, unwrap } from "../api/client";
-import { qk, useDecideGate, useSetup } from "../api/queries";
+import { qk, useDecideGate, usePatchProject, useSetup } from "../api/queries";
 import type { Project, Setup } from "../api/types";
+import { MergingPanel, RemotePanel } from "../components/GitHub";
 import { IconAlert, IconRefresh } from "../components/icons";
 import { Modal } from "../components/Modal";
 import { Badge, Button, Callout, cx, ErrorNote, Facts, Loading, Page, PageHeader, Panel } from "../components/ui";
@@ -56,14 +57,7 @@ function SetupView({ pid, setup }: { pid: number; setup: Setup }) {
     mutationFn: () => unwrap(api.POST("/api/projects/{id}/librarian", { params: { path: { id: pid } } })),
     onSuccess: (c) => toast(`Librarian card ${c.key} created`, "ok"),
   });
-  const patch = useMutation({
-    mutationFn: (body: { hooks_confirmed?: boolean; default_branch?: string }) =>
-      unwrap(api.PATCH("/api/projects/{id}", { params: { path: { id: pid } }, body })),
-    onSuccess: (proj) => {
-      qc.setQueryData<Project[]>(qk.projects, (l) => l?.map((x) => (x.id === proj.id ? proj : x)));
-      qc.invalidateQueries({ queryKey: qk.setup(pid) });
-    },
-  });
+  const patch = usePatchProject(pid);
   const decide = useDecideGate({
     onSuccess: (_g, { approve }) => {
       toast(approve ? "Setup approved; the setup branch will be pushed" : "Setup rejected", "ok");
@@ -91,8 +85,8 @@ function SetupView({ pid, setup }: { pid: number; setup: Setup }) {
 
       {setup.gate_id != null && (
         <Callout tone="accent" icon={<IconAlert />}>
-          <b className="font-semibold">The setup files are waiting for your approval.</b> Approving pushes the{" "}
-          <span className="font-mono">factory/setup</span> branch (high tier, because it touches <span className="font-mono">.factory/</span>). Save
+          <b className="font-semibold">The setup files are waiting for your approval.</b> Approving commits them on the setup card's{" "}
+          <span className="font-mono">factory/</span> branch and pushes it (high tier, because it touches <span className="font-mono">.factory/</span>). Save
           any edits first.
           <div className="mt-3 flex gap-2">
             <Button variant="primary" onClick={() => decide.mutate({ id: setup.gate_id!, approve: true })} disabled={decide.isPending || dirty}>
@@ -152,6 +146,11 @@ function SetupView({ pid, setup }: { pid: number; setup: Setup }) {
             </details>
           )}
         </Panel>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <RemotePanel project={p} />
+        <MergingPanel project={p} />
       </div>
 
       <Panel title="Hooks and MCP servers" description="Found in the repo. These run without a prompt whenever an agent starts here.">

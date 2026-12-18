@@ -18,7 +18,7 @@ describe("gateButtons", () => {
   it("has exactly one primary button per kind", () => {
     for (const k of [
       "spec_questions", "plan_approval", "push_approval", "fixer_exhausted",
-      "review_exhausted", "memory_proposal", "escalation", "setup_approval",
+      "review_exhausted", "memory_proposal", "escalation", "setup_approval", "merge_blocked",
     ] as const) {
       expect(gateButtons(k).filter((b) => b.primary)).toHaveLength(1);
     }

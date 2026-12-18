@@ -9,7 +9,7 @@ import { DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
 import { IconExternal, IconSend } from "./icons";
 import { useToast } from "./Toast";
-import { Badge, Button, buttonClass, Chevron, cx, EmptyNote, ErrorNote, Loading, type Tone } from "./ui";
+import { Badge, Button, buttonClass, Chevron, cx, EmptyNote, ErrorNote, ErrorText, Loading, type Tone } from "./ui";
 
 // Evidence panels shared by the card drawer and the Needs you inbox.
 
@@ -303,7 +303,9 @@ const AUTHOR_STYLE: Record<string, string> = {
   note: "border-line bg-canvas",
 };
 
-export function ThreadPanel({ cardId, compact }: { cardId: number; compact?: boolean }) {
+/** closed: the card is done with no open gate, so no agent reads the thread
+ * again; the server refuses new messages too. */
+export function ThreadPanel({ cardId, compact, closed }: { cardId: number; compact?: boolean; closed?: boolean }) {
   const t = useThread(cardId);
   const qc = useQueryClient();
   const [body, setBody] = useState("");
@@ -337,39 +339,46 @@ export function ThreadPanel({ cardId, compact }: { cardId: number; compact?: boo
           ))}
         </ol>
       )}
-      <form
-        className="flex flex-col overflow-hidden rounded-lg border border-line bg-surface focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/15"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (body.trim()) post.mutate();
-        }}
-      >
-        <textarea
-          rows={compact ? 2 : 3}
-          className="rounded-none border-0 shadow-none focus:ring-0"
-          placeholder="Reply to the thread… (⌘↵ to send)"
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && body.trim()) post.mutate();
-          }}
-        />
-        <div className="flex items-center gap-2 border-t border-line bg-canvas px-2 py-1.5">
-          <select
-            className="h-7 w-auto border-0 bg-transparent py-0 text-[13px] shadow-none"
-            value={kind}
-            onChange={(e) => setKind(e.target.value as "answer" | "note")}
-            aria-label="Message kind"
+      {closed ? (
+        <EmptyNote>This card is done, so no agent reads its thread any more. Open a new card for follow-up work.</EmptyNote>
+      ) : (
+        <>
+          <form
+            className="flex flex-col overflow-hidden rounded-lg border border-line bg-surface focus-within:border-accent focus-within:ring-3 focus-within:ring-accent/15"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (body.trim()) post.mutate();
+            }}
           >
-            <option value="answer">Answer</option>
-            <option value="note">Note</option>
-          </select>
-          <span className="flex-1" />
-          <Button variant="primary" size="xs" type="submit" disabled={!body.trim() || post.isPending}>
-            <IconSend size={12} /> Send
-          </Button>
-        </div>
-      </form>
+            <textarea
+              rows={compact ? 2 : 3}
+              className="rounded-none border-0 shadow-none focus:ring-0"
+              placeholder="Reply to the thread… (⌘↵ to send)"
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && body.trim()) post.mutate();
+              }}
+            />
+            <div className="flex items-center gap-2 border-t border-line bg-canvas px-2 py-1.5">
+              <select
+                className="h-7 w-auto border-0 bg-transparent py-0 text-[13px] shadow-none"
+                value={kind}
+                onChange={(e) => setKind(e.target.value as "answer" | "note")}
+                aria-label="Message kind"
+              >
+                <option value="answer">Answer</option>
+                <option value="note">Note</option>
+              </select>
+              <span className="flex-1" />
+              <Button variant="primary" size="xs" type="submit" disabled={!body.trim() || post.isPending}>
+                <IconSend size={12} /> Send
+              </Button>
+            </div>
+          </form>
+          {post.error && <ErrorText error={post.error} />}
+        </>
+      )}
     </div>
   );
 }

@@ -19,6 +19,8 @@ func TestEvaluate(t *testing.T) {
 		{[]gitx.FileStat{{Path: "src/app.css", Added: 3}}, "low"},
 		{[]gitx.FileStat{{Path: ".factory/run/12/plan.md", Added: 300}}, "low"},
 		{[]gitx.FileStat{{Path: "package.json", Added: 1}}, "high"},
+		{[]gitx.FileStat{{Path: "apps/api/mix.lock", Added: 1}}, "high"},
+		{[]gitx.FileStat{{Path: "flake.nix", Added: 1}}, "high"},
 		{[]gitx.FileStat{{Path: "web/pnpm-lock.yaml", Added: 1}}, "high"},
 		{[]gitx.FileStat{{Path: "db/migrations/001.sql", Added: 1}}, "high"},
 		{[]gitx.FileStat{{Path: ".factory/memory/gotchas.md", Added: 1}}, "high"},

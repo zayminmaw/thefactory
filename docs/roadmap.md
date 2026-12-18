@@ -15,4 +15,4 @@
 - [ ] Should the Test Author run on every card by default, or only on cards with UI or API acceptance criteria?
 - [ ] Windows hosts: Docker Desktop with WSL2 is assumed; bind-mount performance for large repos needs testing.
 - [x] Push credentials for remotes: an SSH deploy key held by `factory gitd` (M1). M0 pushes only to bind-mounted local repos.
-- [ ] Later: when to add gh or the GitHub API (opening PRs, auto-merge for low risk).
+- [x] The GitHub API for pull requests: the factory opens them, auto-merges low tier when the project opts in, and merges every tier in dark factory mode ([GitHub](github.md)). Still no `gh`.

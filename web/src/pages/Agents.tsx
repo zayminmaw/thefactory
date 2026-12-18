@@ -10,6 +10,7 @@ import { useToast } from "../components/Toast";
 import { Badge, Button, Callout, cx, ErrorNote, Facts, Field, IconButton, Loading, Page, PageHeader, Panel, Switch } from "../components/ui";
 import { describeError } from "../lib/errors";
 import { dateTime, timeAgo } from "../lib/format";
+import { GitHubTokenPanel } from "../components/GitHub";
 
 const DEFAULT_ACCOUNT = "default";
 const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -57,6 +58,7 @@ export function Agents() {
           <SignInTerminal key={term} cmd={term} onExit={() => qc.invalidateQueries({ queryKey: qk.backends })} />
         </Panel>
       )}
+      <GitHubTokenPanel />
       <SettingsSection />
     </Page>
   );
@@ -209,7 +211,7 @@ function AccountPicker({ b, onSwitch }: { b: Backend; onSwitch: () => void }) {
       {adding ? (
         <>
           <input
-            className="h-8 w-40 py-0 font-mono text-[13px]"
+            className="h-7 w-40 py-0 font-mono text-[13px]"
             aria-label={`New ${b.name} account name`}
             placeholder="e.g. work"
             value={name}
@@ -217,10 +219,10 @@ function AccountPicker({ b, onSwitch }: { b: Backend; onSwitch: () => void }) {
             onChange={(e) => setName(e.target.value.toLowerCase())}
             onKeyDown={(e) => e.key === "Enter" && add()}
           />
-          <Button size="xs" variant="primary" disabled={!valid || save.isPending} onClick={add}>
+          <Button variant="primary" disabled={!valid || save.isPending} onClick={add}>
             Add
           </Button>
-          <Button size="xs" variant="ghost" onClick={() => setAdding(false)}>
+          <Button variant="ghost" onClick={() => setAdding(false)}>
             Cancel
           </Button>
           {name && !valid && <span className="w-full text-xs text-err">Use lowercase letters, digits and dashes; a new name other than default.</span>}
@@ -228,7 +230,7 @@ function AccountPicker({ b, onSwitch }: { b: Backend; onSwitch: () => void }) {
       ) : (
         <>
           <select
-            className="h-8 py-0 text-[13px]"
+            className="h-7 py-0 text-[13px]"
             aria-label={`${b.name} account`}
             value={acc.active}
             disabled={save.isPending || settings.isPending}
@@ -241,11 +243,11 @@ function AccountPicker({ b, onSwitch }: { b: Backend; onSwitch: () => void }) {
               </option>
             ))}
           </select>
-          <Button size="xs" variant="ghost" title="Add another sign-in for this CLI, e.g. a work account" onClick={() => setAdding(true)}>
+          <Button variant="ghost" title="Add another sign-in for this CLI, e.g. a work account" onClick={() => setAdding(true)}>
             <IconPlus size={13} /> Add account
           </Button>
           {acc.active !== DEFAULT_ACCOUNT && (
-            <Button size="xs" variant="danger-ghost" disabled={save.isPending} onClick={remove}>
+            <Button variant="danger-ghost" disabled={save.isPending} onClick={remove}>
               Remove
             </Button>
           )}

@@ -1,7 +1,5 @@
 import { useMemo, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, unwrap } from "../api/client";
-import { qk } from "../api/queries";
+import { usePatchCard } from "../api/queries";
 import type { ACInput, Card, CardPatch, CardType } from "../api/types";
 import { CARD_TYPES, parseLabels } from "../lib/cardForm";
 import { raisableTiers } from "../lib/moves";
@@ -79,7 +77,6 @@ export function CardEditor({
   onDone?: () => void;
 }) {
   const [f, setF] = useState<Form>(() => toForm(card));
-  const qc = useQueryClient();
   const toast = useToast();
   const images = useCardImageUpload(card.id);
   usePasteImages(images.take);
@@ -95,11 +92,8 @@ export function CardEditor({
   const patch = useMemo(() => diffPatch(baseline, f), [baseline, f]);
   const dirty = Object.keys(patch).length > 0;
 
-  const save = useMutation({
-    mutationFn: () => unwrap(api.PATCH("/api/cards/{id}", { params: { path: { id: card.id } }, body: patch })),
+  const save = usePatchCard({
     onSuccess: (c) => {
-      qc.setQueryData(qk.card(c.id), c);
-      qc.setQueryData<Card[]>(qk.cards(c.project_id), (l) => l?.map((x) => (x.id === c.id ? c : x)));
       setBaseline(c);
       setF(toForm(c));
       toast("Saved", "ok");
@@ -116,7 +110,7 @@ export function CardEditor({
       className="flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
-        if (dirty) save.mutate();
+        if (dirty) save.mutate({ id: card.id, body: patch });
       }}
     >
       <Field label="Title">

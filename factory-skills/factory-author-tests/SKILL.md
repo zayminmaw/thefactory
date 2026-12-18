@@ -1,5 +1,6 @@
 ---
 name: factory-author-tests
+disable-model-invocation: true
 description: thefactory pipeline role (Test Author). Use only inside a thefactory run that invokes /factory-author-tests or $factory-author-tests with a context pack at .factory/run/<run-id>/context.md. Writes and commits Playwright E2E contract tests mapped to a card's acceptance criteria, which must fail before the feature exists.
 ---
 <!--

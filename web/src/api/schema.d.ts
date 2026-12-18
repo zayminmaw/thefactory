@@ -189,6 +189,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{id}/remote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Where the project fetches from and pushes to, the source folder's origin, the GitHub repo PRs go to, and the GitHub token's status (docs/github.md). */
+        get: operations["getRemote"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{id}/remote/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Ask gitd to reach the URL (GitHub URLs become HTTPS) and, for GitHub, whether the token may push. Connect with PATCH /api/projects/{id} {repo_url}. */
+        post: operations["testRemote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{id}/cards": {
         parameters: {
             query?: never;
@@ -490,6 +528,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cards/{id}/pr": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description The card's pull request, or a pre-filled link to open one when the factory did not. */
+        get: operations["getCardPR"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/artifacts/{id}": {
         parameters: {
             query?: never;
@@ -729,6 +786,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/github/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The stored GitHub token's account and expiry. Never the token. */
+        get: operations["getGitHubToken"];
+        /** @description Check a fine-grained token with GitHub and hand it to gitd, which alone keeps it. The server keeps no copy. */
+        put: operations["setGitHubToken"];
+        post?: never;
+        delete: operations["clearGitHubToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -856,6 +931,10 @@ export interface components {
             /** Format: int64 */
             baseline_at?: number;
             librarian_seen?: string[] | null;
+            /** @description The factory merges low-tier PRs (needs the GitHub token) */
+            auto_merge_low: boolean;
+            /** @description No plan or push approvals, every tier auto-merges, the Answerer takes most agent questions (docs/github.md) */
+            dark_factory: boolean;
         };
         Project: {
             /** Format: int64 */
@@ -918,6 +997,10 @@ export interface components {
         ProjectPatch: {
             default_branch?: string;
             hooks_confirmed?: boolean;
+            /** @description Connect to this remote (tested first; GitHub URLs become HTTPS). Empty goes back to the source folder. */
+            repo_url?: string;
+            auto_merge_low?: boolean;
+            dark_factory?: boolean;
         };
         AC: {
             /** Format: int64 */
@@ -982,6 +1065,16 @@ export interface components {
             /** Format: int64 */
             updated_at: number;
             acceptance_criteria: components["schemas"]["AC"][];
+            /** @description The PR the factory opened; 0 when none */
+            pr_number: number;
+            pr_url: string;
+            /** @description The factory merges this card's PR when GitHub's checks pass */
+            auto_merge: boolean;
+            /**
+             * Format: int64
+             * @description When the merge watcher started waiting on checks; 0 when not waiting
+             */
+            merge_wait_since: number;
         };
         NewCard: {
             title: string;
@@ -1203,7 +1296,7 @@ export interface components {
             /** Format: int64 */
             card_id: number | null;
             /** @enum {string} */
-            kind: "spec_questions" | "plan_approval" | "push_approval" | "fixer_exhausted" | "review_exhausted" | "memory_proposal" | "escalation" | "setup_approval";
+            kind: "spec_questions" | "plan_approval" | "push_approval" | "fixer_exhausted" | "review_exhausted" | "memory_proposal" | "escalation" | "setup_approval" | "merge_blocked";
             /** @enum {string} */
             status: "open" | "approved" | "rejected";
             return_column: string;
@@ -1223,7 +1316,7 @@ export interface components {
              * @description Refines approve or reject; see the Gates table in docs/risk-and-gates.md.
              * @enum {string}
              */
-            action?: "" | "take_over" | "overrule" | "close" | "request_changes" | "revise";
+            action?: "" | "take_over" | "overrule" | "close" | "request_changes" | "revise" | "allow_protected";
             note?: string;
         };
         Backend: {
@@ -1343,6 +1436,39 @@ export interface components {
             setup_card_id: number | null;
             /** Format: int64 */
             gate_id: number | null;
+        };
+        TokenStatus: {
+            set: boolean;
+            login: string;
+            /** @description As GitHub reports it; empty when the token never expires */
+            expires: string;
+            /** @description Why the stored token does not work */
+            error: string;
+        };
+        RemoteView: {
+            upstream: string;
+            /** @enum {string} */
+            kind: "folder" | "github" | "other";
+            source_path: string;
+            /** @description The source folder's origin, from its .git/config */
+            origin_url: string;
+            /** @description origin as an HTTPS URL to connect, when it is on GitHub */
+            connect_url: string;
+            token: components["schemas"]["TokenStatus"];
+            /** @description The factory can open and merge pull requests here (GitHub remote and a working token) */
+            can_merge: boolean;
+            /** @description Why it cannot, when can_merge is false */
+            cant_merge: string;
+        };
+        RemoteCheck: {
+            repo: string;
+            default_branch: string;
+            can_push: boolean;
+            detail: string;
+        };
+        CardPR: {
+            /** @description Pre-filled GitHub page to open the PR; empty when there is one or the remote is not GitHub */
+            compare_url: string;
         };
         IdeaMessage: {
             role: string;
@@ -1840,6 +1966,59 @@ export interface operations {
             404: components["responses"]["Error"];
         };
     };
+    getRemote: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description remote */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteView"];
+                };
+            };
+            404: components["responses"]["Error"];
+        };
+    };
+    testRemote: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    url: string;
+                };
+            };
+        };
+        responses: {
+            /** @description what the test found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteCheck"];
+                };
+            };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
     listCards: {
         parameters: {
             query?: never;
@@ -2167,7 +2346,16 @@ export interface operations {
                     "application/json": components["schemas"]["ThreadMessage"];
                 };
             };
-            400: components["responses"]["Error"];
+            /** @description empty message, or the card is Done with no open gate */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            404: components["responses"]["Error"];
         };
     };
     getCardEvents: {
@@ -2377,6 +2565,29 @@ export interface operations {
                 };
             };
             400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    getCardPR: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description pull request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardPR"];
+                };
+            };
             404: components["responses"]["Error"];
         };
     };
@@ -2732,6 +2943,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BackendCheck"];
+                };
+            };
+        };
+    };
+    getGitHubToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenStatus"];
+                };
+            };
+        };
+    };
+    setGitHubToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    token: string;
+                };
+            };
+        };
+        responses: {
+            /** @description status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenStatus"];
+                };
+            };
+            400: components["responses"]["Error"];
+        };
+    };
+    clearGitHubToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ok"];
                 };
             };
         };

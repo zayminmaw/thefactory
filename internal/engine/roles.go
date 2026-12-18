@@ -20,6 +20,7 @@ const (
 	RoleLibrarian    = "librarian"
 	RoleTicketWriter = "ticket_writer"
 	RoleOnboard      = "onboard"
+	RoleAnswerer     = "answerer"
 )
 
 type roleDef struct {
@@ -39,6 +40,7 @@ var roles = map[string]roleDef{
 	RoleLibrarian:    {"factory-librarian", backend.ToolsEdit, schemaLibrarian},
 	RoleTicketWriter: {"factory-write-tickets", backend.ToolsReadOnly, schemaTickets},
 	RoleOnboard:      {"factory-onboard", backend.ToolsReadOnly, schemaOnboard},
+	RoleAnswerer:     {"factory-answer", backend.ToolsReadOnly, schemaAnswer},
 }
 
 // roleConfig returns the factory.yaml settings for a role.
@@ -54,6 +56,15 @@ func roleConfig(cfg config.Project, role string) config.Role {
 
 // Structured outputs. Every property is required (OpenAI strict mode needs
 // that); optional values use empty strings or arrays.
+
+var schemaAnswer = json.RawMessage(`{
+ "type":"object",
+ "properties":{
+  "status":{"type":"string","enum":["answered","needs_human"]},
+  "summary":{"type":"string","description":"With needs_human: why only the human can answer."},
+  "answers":{"type":"array","items":{"type":"object","properties":{"question":{"type":"string"},"answer":{"type":"string"}},"required":["question","answer"]}}
+ },
+ "required":["status","summary","answers"]}`)
 
 var schemaSpec = json.RawMessage(`{
  "type":"object",

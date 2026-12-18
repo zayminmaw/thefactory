@@ -125,6 +125,8 @@ func fakeDefault(spec RunSpec, rn *sandbox.Runner) *Result {
 		return ok(map[string]any{"verdict": "pass", "summary": "looks right", "findings": []any{}, "ac_results": []map[string]string{{"ac": "AC-1", "status": "met", "evidence": "file exists"}}})
 	case "factory-release":
 		return ok(map[string]any{"category": "Added", "entry": "Feature file"})
+	case "factory-answer":
+		return ok(map[string]any{"status": "answered", "summary": "from the card", "answers": []map[string]string{{"question": "the question", "answer": "Do what the card says."}}})
 	case "factory-author-tests":
 		fakeSh(rn, wt, `mkdir -p e2e && printf 'expects src/feature.txt\n' > e2e/feature.spec.txt && git add -A && git commit -q -m tests`)
 		return ok(map[string]any{"summary": "one test", "tests": []map[string]any{{"path": "e2e/feature.spec.txt", "ac_ids": []string{"AC-1"}}}})

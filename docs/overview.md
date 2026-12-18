@@ -1,6 +1,6 @@
 # Summary
 
-**thefactory** is an open-source, self-hosted Docker app. It turns kanban cards into reviewed, tested branches pushed to the user's own git remote, by running the user's own Claude Code and Codex CLIs through fixed roles and gates. The human acts only as Product Owner (writes and accepts cards) and Gatekeeper (answers questions, approves risky plans and pushes). Low-risk cards push themselves once every automated gate passes. In v1 the user always opens and merges the pull request.
+**thefactory** is an open-source, self-hosted Docker app. It turns kanban cards into reviewed, tested branches pushed to the user's own git remote, by running the user's own Claude Code and Codex CLIs through fixed roles and gates. The human acts only as Product Owner (writes and accepts cards) and Gatekeeper (answers questions, approves risky plans and pushes). Low-risk cards push themselves once every automated gate passes. With a GitHub token the factory opens a pull request for every pushed card; the user merges it, unless the project turns on auto-merge for low tier or dark factory mode ([GitHub](github.md)).
 
 The core design rule, taken from Stripe, Anthropic and OpenAI practice: **deterministic code owns the pipeline; agents only fill the steps that need judgment.** The factory, not an agent, creates worktrees, runs CI, pushes branches and moves cards.
 
@@ -34,8 +34,8 @@ The core design rule, taken from Stripe, Anthropic and OpenAI practice: **determ
 | Persistent memory | Markdown files in the target repo under `.factory/memory/` |
 | Ad hoc memory | SQLite inside the factory volume |
 | CI | Local, run by the factory inside the container |
-| Git | v1 is local-only: the `git` CLI only, no `gh` and no GitHub API |
-| Push and PR | Low risk pushes its branch automatically; medium and high wait for the Gatekeeper. The user opens and merges the PR |
+| Git | The `git` CLI for every git operation. The GitHub REST API only for pull requests (open, read, merge), called by `factory gitd` with the user's token. No `gh` |
+| Push and PR | Low risk pushes its branch automatically; medium and high wait for the Gatekeeper. With a GitHub token the factory opens the PR; the user merges it unless auto-merge (low tier) or dark factory mode is on |
 | Isolation | One container, one git worktree per card |
 | Preview | Local preview on a port per card, checked with Playwright |
 | Frontend | React |
@@ -44,4 +44,4 @@ The core design rule, taken from Stripe, Anthropic and OpenAI practice: **determ
 | Push helper | `factory gitd` keeps a bare mirror per project. It fetches upstream into the mirror (the working clone's `origin`), and on request fetches one `factory/*` branch from the working clone and pushes it upstream. It never runs git inside a repo an agent can write. Its Unix socket is open to the `factory` user only |
 | Handoff files | `.factory/run/` is exempt from protected paths and from the high-tier path rule |
 | Turn limits | Enforced by the adapter, which counts assistant turns in the event stream and cancels the run past the limit (`claude` has no `--max-turns` flag as of 2.1.346) |
-| Remote push | M0 supports bind-mounted local repos only (no key needed). Remote push with an SSH deploy key arrives in M1 |
+| Remote push | Bind-mounted local repos need no credential. GitHub uses one fine-grained token held by `factory gitd` ([GitHub](github.md)); other remotes use an optional SSH key in `./keys` |

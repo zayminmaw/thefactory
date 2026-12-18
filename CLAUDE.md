@@ -47,7 +47,7 @@ The design docs in `docs/` (index: `docs/README.md`) are the source of truth. Wh
 
 ## What thefactory is
 
-A self-hosted, single-user Docker app (Apache-2.0). It turns kanban cards into reviewed, tested git branches by running the user's own `claude` and `codex` CLIs through fixed roles and gates. The human is Product Owner (writes and accepts cards) and Gatekeeper (answers questions, approves risky plans and pushes). The user always opens and merges the PR.
+A self-hosted, single-user Docker app (Apache-2.0). It turns kanban cards into reviewed, tested git branches by running the user's own `claude` and `codex` CLIs through fixed roles and gates. The human is Product Owner (writes and accepts cards) and Gatekeeper (answers questions, approves risky plans and pushes). With a GitHub token the factory opens the PR; the user merges it unless the project turns on auto-merge (low tier) or dark factory mode (docs/github.md).
 
 ## Stack (docs/architecture.md)
 
@@ -61,7 +61,7 @@ These rules shape most of the design. Do not break them without changing the doc
 
 - **Deterministic code owns the pipeline; agents fill only the steps that need judgment.** The Go server, never an agent, creates worktrees, runs CI, computes risk tiers, pushes branches and moves cards.
 - **Never touch vendor credentials.** Spawn the unmodified `claude` CLI, not the Agent SDK, for subscription users. Never read, copy or log `~/.claude`, `CLAUDE_CODE_OAUTH_TOKEN` or `~/.codex/auth.json`. Check login state only by running the CLI. Use `--bare` only with an API key.
-- **git CLI only in v1.** No `gh` and no GitHub API. The push key belongs to a separate OS user that only the Git service runs as, so agents cannot read it.
+- **git CLI for git; GitHub API only for pull requests.** No `gh`. `factory gitd` alone holds the push credentials (the GitHub token, or an SSH key) as a separate OS user, so agents cannot read them, and it makes the only GitHub API calls: open, read and merge PRs whose head is `factory/*` (docs/github.md).
 - **The factory works in its own clone** at `/data/projects/<project>/repo`, never in the user's checkout. Each card gets the worktree `worktrees/<card-id>` on the branch `factory/<card-id>`.
 - **Roles are blueprints:** fixed steps around one agent step. Each agent step is a fresh non-interactive CLI session, except that a run stopped by a usage limit is resumed by the same role. Roles share only handoff files under `.factory/run/<run-id>/`, never transcripts. The Reviewer must not see the Implementer's transcript or notes.
 - **Risk tier = max(Planner's tier, rule-based tier).** Rules can raise a tier, and nothing an agent says can lower it. The rules run on the plan and again on the real diff.

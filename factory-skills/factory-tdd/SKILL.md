@@ -1,5 +1,6 @@
 ---
 name: factory-tdd
+disable-model-invocation: true
 description: Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests.
 ---
 <!-- Vendored from mattpocock/skills @ 8497ce434abe59d36dc159ef47d46b4f84912c4f, path skills/engineering/tdd, MIT, (c) Matt Pocock. Renamed for thefactory; content unchanged. -->

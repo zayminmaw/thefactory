@@ -41,6 +41,11 @@ func git(t *testing.T, dir string, args ...string) string {
 }
 
 func newHarness(t *testing.T, handler func(backend.RunSpec) *backend.Result) *harness {
+	return newHarnessWith(t, handler, nil)
+}
+
+// newHarnessWith wraps the git service, for tests that fake GitHub.
+func newHarnessWith(t *testing.T, handler func(backend.RunSpec) *backend.Result, wrap func(*gitd.Service, string) gitd.Pusher) *harness {
 	root := t.TempDir()
 	src := filepath.Join(root, "src")
 	os.MkdirAll(src, 0o755)
@@ -68,7 +73,11 @@ func newHarness(t *testing.T, handler func(backend.RunSpec) *backend.Result) *ha
 	s.DataDir = filepath.Join(root, "data")
 	s.SkillsDir = skills
 	rn := &sandbox.Runner{}
-	pusher := &gitd.Service{Dir: filepath.Join(s.DataDir, "gitd")}
+	svc := &gitd.Service{Dir: filepath.Join(s.DataDir, "gitd")}
+	var pusher gitd.Pusher = svc
+	if wrap != nil {
+		pusher = wrap(svc, src)
+	}
 	ws := &workspace.Manager{DataDir: s.DataDir, SkillsDir: skills, Run: rn, Git: pusher}
 	backs := map[string]backend.Backend{
 		"claude": &backend.Fake{BackendName: "claude", Handler: handler},
@@ -318,6 +327,27 @@ func TestSpecQuestionsAndProtectedPaths(t *testing.T) {
 		case <-timeout:
 			t.Fatal("no gate.updated event for the closed gate")
 		}
+	}
+}
+
+// Only the human's allow_protected action grants protected paths, and the
+// re-check runs with the grant in place.
+func TestSpecQuestionsAllowProtected(t *testing.T) {
+	asked := false
+	h := newHarness(t, func(s backend.RunSpec) *backend.Result {
+		if s.Skill == "factory-spec-check" && !asked {
+			asked = true
+			return backend.FakeResult(map[string]any{"status": "questions", "summary": "needs CI", "questions": []string{"Allow protected paths?"}})
+		}
+		return nil
+	})
+	c := h.newCard(h.project(), "Add CI")
+	g := h.gate(c.ID, "spec_questions")
+	if _, err := h.e.Decide(h.ctx, g.ID, true, GateDecision{Action: "allow_protected", Note: "Yes."}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.card(c.ID); !got.AllowProtected || !got.SpecRequested {
+		t.Fatalf("card %+v", got)
 	}
 }
 

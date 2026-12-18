@@ -172,10 +172,9 @@ func (e *Engine) MoveCard(ctx context.Context, id int64, to string, position *fl
 	}
 	switch kind {
 	case board.MoveReorder:
-		if err := e.Store.UpdateCard(ctx, c); err != nil {
+		if err := e.saveCard(ctx, c); err != nil {
 			return nil, err
 		}
-		e.publishCard(c)
 	case board.MoveRequestReady:
 		c.SpecRequested = true
 		if err := e.Store.UpdateCard(ctx, c); err != nil {
@@ -226,10 +225,22 @@ func (e *Engine) DeleteCard(ctx context.Context, id int64) error {
 }
 
 // PostThread adds a human message. An answer to an open spec gate re-runs
-// the Spec Checker.
+// the Spec Checker. A Done card's thread is closed unless a gate is open on
+// it: no agent reads it again.
 func (e *Engine) PostThread(ctx context.Context, cardID int64, body, kind string) (*store.ThreadMessage, error) {
 	if strings.TrimSpace(body) == "" {
 		return nil, invalid("empty message")
+	}
+	c, err := e.Store.GetCard(ctx, cardID)
+	if err != nil {
+		return nil, err
+	}
+	if c.Column == board.Done {
+		if _, err := e.Store.OpenGateForCard(ctx, cardID); errors.Is(err, store.ErrNotFound) {
+			return nil, invalid("card is done: no agent reads its thread; open a new card for follow-up work")
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	if kind == "" {
 		kind = "answer"
@@ -238,7 +249,7 @@ func (e *Engine) PostThread(ctx context.Context, cardID int64, body, kind string
 	if err := e.Store.AddThreadMessage(ctx, m); err != nil {
 		return nil, err
 	}
-	e.Bus.Publish(bus.Event{Type: "thread.message", ProjectID: e.cardProject(ctx, cardID), Data: m})
+	e.Bus.Publish(bus.Event{Type: "thread.message", ProjectID: c.ProjectID, Data: m})
 	return m, nil
 }
 
@@ -348,7 +359,7 @@ type GateDecision struct {
 
 // Decide resolves a gate. approve=true for /approve, false for /reject.
 //
-//	spec_questions:   approve (re-check) | reject (back to To do for edits)
+//	spec_questions:   approve (re-check) | approve action=allow_protected (re-check; the card may edit protected paths) | reject (back to To do for edits)
 //	plan_approval:    approve | reject (re-plan with the note)
 //	push_approval:    approve (push) | reject action=request_changes (Building with note) | reject action=close
 //	fixer_exhausted:  approve (retry with the note as hint) | approve action=take_over | reject (close)
@@ -356,6 +367,7 @@ type GateDecision struct {
 //	escalation:       approve (retry with hint) | approve action=take_over | reject (close)
 //	memory_proposal:  approve (push branch) | reject action=revise (re-run with note) | reject (close)
 //	setup_approval:   approve (push setup branch) | reject (close)
+//	merge_blocked:    approve (back to Done; the factory tries the merge again) | reject (back to Done; the human merges)
 func (e *Engine) Decide(ctx context.Context, gateID int64, approve bool, d GateDecision) (*store.Gate, error) {
 	g, err := e.Store.GetGate(ctx, gateID)
 	if err != nil {
@@ -384,81 +396,7 @@ func (e *Engine) Decide(ctx context.Context, gateID int64, approve bool, d GateD
 	if d.Note != "" {
 		e.note(ctx, cardID, "human", "answer", d.Note)
 	}
-	ret := g.ReturnColumn
-	closeCard := func(label string) error {
-		c.Labels = append(c.Labels, label)
-		e.Previews.Stop(previewKey("card", c.ID))
-		return e.move(ctx, c, board.Done, "human", label)
-	}
-	retry := func(col string) error {
-		c.Hint = d.Note
-		if col == board.Building {
-			c.ReviewRound, c.StageAttempt = 0, 0
-		}
-		return e.move(ctx, c, col, "human", g.Kind+": retry")
-	}
-	switch g.Kind {
-	case "spec_questions":
-		if approve {
-			c.SpecRequested = true
-			err = e.move(ctx, c, board.ToDo, "human", "answered; re-checking spec")
-		} else {
-			c.SpecRequested = false
-			err = e.move(ctx, c, board.ToDo, "human", "returned to To do for edits")
-		}
-	case "plan_approval":
-		if approve {
-			err = e.advance(ctx, p, c, board.Building, "human", "plan approved")
-		} else {
-			c.Hint = d.Note
-			err = e.move(ctx, c, board.Planning, "human", "plan rejected; re-planning")
-		}
-	case "push_approval":
-		switch {
-		case approve:
-			err = e.pushCard(ctx, c, p, "push approved")
-		case d.Action == "close":
-			err = closeCard("closed")
-		default:
-			c.Hint = d.Note
-			c.ReviewRound, c.StageAttempt = 0, 0
-			err = e.move(ctx, c, board.Building, "human", "changes requested")
-		}
-	case "fixer_exhausted", "escalation", "review_exhausted":
-		switch {
-		case approve && d.Action == "take_over":
-			err = e.takeOver(ctx, c, p)
-		case approve && d.Action == "overrule" && g.Kind == "review_exhausted":
-			c.ReviewRound = 0
-			err = e.move(ctx, c, board.Verifying, "human", "reviewer overruled")
-		case approve:
-			col := ret
-			if col == "" || col == board.NeedsYou {
-				col = board.Building
-			}
-			err = retry(col)
-		default:
-			err = closeCard("closed")
-		}
-	case "memory_proposal":
-		switch {
-		case approve:
-			err = e.pushCard(ctx, c, p, "memory proposal accepted")
-		case d.Action == "revise":
-			c.Hint = d.Note
-			err = e.move(ctx, c, board.Building, "human", "revise proposal")
-		default:
-			err = closeCard("rejected")
-		}
-	case "setup_approval":
-		if approve {
-			err = e.approveSetup(ctx, c, p)
-		} else {
-			err = closeCard("rejected")
-		}
-	default:
-		err = fmt.Errorf("unknown gate kind %s", g.Kind)
-	}
+	err = e.applyDecision(ctx, c, p, g.Kind, g.ReturnColumn, "human", approve, d)
 	if fresh, gerr := e.Store.GetGate(ctx, gateID); gerr == nil {
 		g = fresh
 	} else if err == nil {
@@ -489,4 +427,111 @@ func (e *Engine) closeGatesForCard(ctx context.Context, cardID int64, note strin
 	for _, g := range closed {
 		e.publishGate(g)
 	}
+}
+
+// retryWithHint sends a card back to col with an answer as its hint; a
+// return to Building starts its review and stage counts over. The caller
+// holds the card lock.
+func (e *Engine) retryWithHint(ctx context.Context, c *store.Card, col, actor, hint, reason string) error {
+	c.Hint = hint
+	if col == board.Building {
+		c.ReviewRound, c.StageAttempt = 0, 0
+	}
+	return e.move(ctx, c, col, actor, reason)
+}
+
+// applyDecision carries out a decision on card c's gate of kind, whose
+// return column is ret. Decide uses it for the human; the Answerer and dark
+// factory mode use it so their decisions take the same paths. The caller
+// holds the card lock.
+func (e *Engine) applyDecision(ctx context.Context, c *store.Card, p *store.Project, kind, ret, actor string, approve bool, d GateDecision) error {
+	closeCard := func(label string) error {
+		c.Labels = append(c.Labels, label)
+		e.Previews.Stop(previewKey("card", c.ID))
+		return e.move(ctx, c, board.Done, actor, label)
+	}
+	retry := func(col string) error { return e.retryWithHint(ctx, c, col, actor, d.Note, kind+": retry") }
+	var err error
+	switch kind {
+	case "spec_questions":
+		if approve {
+			// Only a human grants protected paths; no agent can.
+			c.AllowProtected = c.AllowProtected || (d.Action == "allow_protected" && actor == "human")
+			err = e.recheckSpec(ctx, c, actor, "answered; re-checking spec")
+		} else {
+			c.SpecRequested = false
+			err = e.move(ctx, c, board.ToDo, actor, "returned to To do for edits")
+		}
+	case "plan_approval":
+		if approve {
+			err = e.advance(ctx, p, c, board.Building, actor, "plan approved")
+		} else {
+			c.Hint = d.Note
+			err = e.move(ctx, c, board.Planning, actor, "plan rejected; re-planning")
+		}
+	case "push_approval":
+		switch {
+		case approve:
+			reason := "push approved"
+			if actor != "human" {
+				reason += " (" + actor + ")" // pushCard records git as the actor
+			}
+			err = e.pushCard(ctx, c, p, reason)
+		case d.Action == "close":
+			err = closeCard("closed")
+		default:
+			c.Hint = d.Note
+			c.ReviewRound, c.StageAttempt = 0, 0
+			err = e.move(ctx, c, board.Building, actor, "changes requested")
+		}
+	case "fixer_exhausted", "escalation", "review_exhausted":
+		switch {
+		case approve && d.Action == "take_over":
+			err = e.takeOver(ctx, c, p)
+		case approve && d.Action == "overrule" && kind == "review_exhausted":
+			c.ReviewRound = 0
+			err = e.move(ctx, c, board.Verifying, actor, "reviewer overruled")
+		case approve:
+			col := ret
+			if col == "" || col == board.NeedsYou {
+				col = board.Building
+			}
+			err = retry(col)
+		default:
+			err = closeCard("closed")
+		}
+	case "memory_proposal":
+		switch {
+		case approve:
+			err = e.pushCard(ctx, c, p, "memory proposal accepted")
+		case d.Action == "revise":
+			c.Hint = d.Note
+			err = e.move(ctx, c, board.Building, actor, "revise proposal")
+		default:
+			err = closeCard("rejected")
+		}
+	case "merge_blocked":
+		c.MergeWaitSince, c.AutoMerge = 0, approve
+		reason := "merge taken over by you"
+		if approve {
+			reason = "merge: try again"
+		}
+		err = e.move(ctx, c, board.Done, actor, reason)
+	case "setup_approval":
+		if approve {
+			err = e.approveSetup(ctx, c, p)
+		} else {
+			err = closeCard("rejected")
+		}
+	default:
+		err = fmt.Errorf("unknown gate kind %s", kind)
+	}
+	return err
+}
+
+// recheckSpec sends an answered card back to To do for another spec check.
+// The caller holds the card lock.
+func (e *Engine) recheckSpec(ctx context.Context, c *store.Card, actor, reason string) error {
+	c.SpecRequested = true
+	return e.move(ctx, c, board.ToDo, actor, reason)
 }

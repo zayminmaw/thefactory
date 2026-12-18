@@ -248,7 +248,7 @@ func (e *Engine) Onboard(ctx context.Context, id int64) error {
 		return err
 	}
 	c := &store.Card{ProjectID: id, Title: "Set up thefactory for " + p.Name, Kind: store.KindSetup, Type: "chore", Priority: 0, AllowProtected: true,
-		RiskTier: board.TierHigh, RiskReasons: []string{"high: setup card (writes .factory/)"}, Description: invalid + "Review the onboarding scan in Project setup, edit factory.yaml and the memory files, then approve to commit them on factory/setup and push.",
+		RiskTier: board.TierHigh, RiskReasons: []string{"high: setup card (writes .factory/)"}, Description: invalid + "Review the onboarding scan in Project setup, edit factory.yaml and the memory files, then approve to commit them on this card's branch (shown under Details) and push it.",
 		AC: []store.AC{{Given: "the setup branch", When: "it is merged", Then: ".factory/factory.yaml and .factory/memory/ exist"}}}
 	if err := e.CreateCard(ctx, c); err != nil {
 		return err
@@ -450,7 +450,7 @@ func (e *Engine) Baseline(ctx context.Context, id int64) error {
 	return e.move(ctx, c, board.Ready, "system", "baseline is red")
 }
 
-// approveSetup commits the drafts on factory/setup and pushes the branch.
+// approveSetup commits the drafts on the setup card's branch and pushes it.
 func (e *Engine) approveSetup(ctx context.Context, c *store.Card, p *store.Project) error {
 	wp := e.wsProject(p)
 	unlock := e.lockProject(p.ID)
@@ -609,8 +609,13 @@ func (e *Engine) mergeCheck(ctx context.Context, p *store.Project, cards []*stor
 	if _, err := e.sync(ctx, p); err != nil {
 		return nil, err
 	}
+	onGitHub := e.mergedPRs(ctx, p, cards)
 	for _, c := range cards {
-		merged, err := e.WS.Merged(ctx, e.wsProject(p), c.Key)
+		merged := c.PRNumber > 0 && onGitHub[c.PRNumber]
+		var err error
+		if !merged {
+			merged, err = e.WS.Merged(ctx, e.wsProject(p), c.Key)
+		}
 		if merged && err == nil {
 			err = e.markMerged(ctx, c.ID)
 		}
@@ -631,7 +636,7 @@ func (e *Engine) markMerged(ctx context.Context, id int64) error {
 	unlock := e.lockCard(id)
 	defer unlock()
 	c, err := e.Store.GetCard(ctx, id)
-	if err != nil {
+	if err != nil || c.Merged {
 		return err
 	}
 	return e.setMerged(ctx, c)
@@ -664,12 +669,8 @@ func (e *Engine) MarkMergedByHand(ctx context.Context, id int64) error {
 
 // setMerged saves c as merged; the caller holds the card's lock.
 func (e *Engine) setMerged(ctx context.Context, c *store.Card) error {
-	c.Merged = true
-	if err := e.Store.UpdateCard(ctx, c); err != nil {
-		return err
-	}
-	e.publishCard(c)
-	return nil
+	c.Merged, c.MergeWaitSince = true, 0
+	return e.saveCard(ctx, c)
 }
 
 func (e *Engine) cleanWorktrees(ctx context.Context) {

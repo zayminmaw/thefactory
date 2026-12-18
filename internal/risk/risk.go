@@ -5,6 +5,7 @@ package risk
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -17,20 +18,39 @@ import (
 // HandoffDir is exempt from protected paths and the high-tier rule.
 const HandoffDir = ".factory/run/"
 
+// Lockfiles are dependency lockfiles, by file name. They are high risk, and
+// context packs show only their line counts (engine/diffpack.go).
+var Lockfiles = []string{
+	"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb",
+	"go.sum", "Cargo.lock", "poetry.lock", "uv.lock", "Pipfile.lock", "Gemfile.lock", "composer.lock",
+	"mix.lock", "pubspec.lock", "Podfile.lock", "packages.lock.json", "flake.lock", "gradle.lockfile",
+}
+
+// manifests are dependency manifests, by file name pattern.
+var manifests = []string{
+	"package.json", "go.mod", "Cargo.toml", "requirements*.txt", "pyproject.toml", "Pipfile", "Gemfile",
+	"composer.json", "pom.xml", "build.gradle*", "*.csproj", "mix.exs", "flake.nix", "pubspec.yaml", "Podfile",
+}
+
 // DefaultHighPaths: migrations, auth and payments, Docker, CI config, env
 // templates, dependency manifests and lockfiles, factory config and agent
 // instructions.
-var DefaultHighPaths = []string{
+var DefaultHighPaths = slices.Concat([]string{
 	"**/migrations/**", "**/migrate/**", "**/*migration*",
 	"**/auth/**", "**/*auth*.*", "**/payment*/**", "**/billing/**",
 	"**/Dockerfile", "**/Dockerfile.*", "**/docker-compose*.yml", "**/compose*.yaml", "**/compose*.yml",
 	".github/**", ".gitlab-ci.yml", ".circleci/**", "Jenkinsfile", ".buildkite/**", "azure-pipelines.yml",
 	"**/.env*",
-	"**/package.json", "**/package-lock.json", "**/pnpm-lock.yaml", "**/yarn.lock", "**/bun.lock", "**/bun.lockb",
-	"**/go.mod", "**/go.sum", "**/Cargo.toml", "**/Cargo.lock", "**/requirements*.txt", "**/pyproject.toml",
-	"**/poetry.lock", "**/uv.lock", "**/Pipfile", "**/Pipfile.lock", "**/Gemfile", "**/Gemfile.lock",
-	"**/composer.json", "**/composer.lock", "**/pom.xml", "**/build.gradle*", "**/*.csproj",
 	".factory/**", "CLAUDE.md", "**/CLAUDE.md", "AGENTS.md", "**/AGENTS.md",
+}, anyDir(manifests), anyDir(Lockfiles))
+
+// anyDir turns file name patterns into globs that match in any folder.
+func anyDir(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = "**/" + n
+	}
+	return out
 }
 
 var testPatterns = []string{"**/*_test.*", "**/*.test.*", "**/*.spec.*", "**/test/**", "**/tests/**", "**/__tests__/**", "**/e2e/**", "**/spec/**"}
