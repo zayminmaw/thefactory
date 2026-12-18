@@ -18,7 +18,7 @@ Build the card in this worktree, on the current branch, by following the plan. C
 
 Principles sit next to this skill's folder, at `../factory-principle-<name>/SKILL.md`. The steps below name them but only sum them up.
 
-In your first turn, read these together with the context pack: `subtract-before-you-add`, `laziness-protocol`, `prove-it-works`.
+In your first turn, read these together with the context pack: `subtract-before-you-add`, `laziness-protocol`, `prove-it-works`. Read `../factory-tdd/SKILL.md` then too; step 3 follows it.
 
 Read these as well when they apply:
 

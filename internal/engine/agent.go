@@ -395,11 +395,13 @@ loop:
 	if ctx.Err() != nil {
 		return res, false, ctx.Err()
 	}
-	if !result.OK && rateLimited {
+	// res.Result, not result: a missing skill or invalid output fails a run
+	// the CLI itself reported as OK.
+	if !res.Result.OK && rateLimited {
 		return res, false, ErrRateLimited
 	}
-	if !result.OK {
-		return res, false, fmt.Errorf("%s run %d failed: %s", req.Role, run.ID, result.Error)
+	if !res.Result.OK {
+		return res, false, fmt.Errorf("%s run %d failed: %s", req.Role, run.ID, res.Result.Error)
 	}
 	return res, false, nil
 }

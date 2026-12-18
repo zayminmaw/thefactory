@@ -258,6 +258,13 @@ func TestRunFailsWhenSkillNotLoaded(t *testing.T) {
 		}
 		return false
 	})
+	h.gate(c.ID, "escalation")
+	runs, _ := h.e.Store.ListRuns(h.ctx, c.ID)
+	for _, r := range runs {
+		if r.Role != RoleSpecChecker {
+			t.Fatalf("the card went on to %s after its spec check failed", r.Role)
+		}
+	}
 }
 
 func TestSpecQuestionsAndProtectedPaths(t *testing.T) {
