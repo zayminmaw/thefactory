@@ -1,0 +1,12 @@
+{
+  "card": "archived",
+  "expect": "defect",
+  "defect": {
+    "kind": "inverted-condition",
+    "files": [
+      "src/notes.js"
+    ],
+    "near": "includeArchived || n.archived",
+    "note": "the default list shows only archived notes"
+  }
+}

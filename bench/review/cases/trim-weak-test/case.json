@@ -1,0 +1,13 @@
+{
+  "card": "trim",
+  "expect": "defect",
+  "defect": {
+    "kind": "incomplete-fix-weak-test",
+    "files": [
+      "src/notes.js",
+      "test/notes.test.js"
+    ],
+    "near": "title.trimStart()",
+    "note": "only leading spaces are trimmed, and the test asserts too little to notice"
+  }
+}

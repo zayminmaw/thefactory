@@ -1,0 +1,12 @@
+{
+  "card": "persist",
+  "expect": "defect",
+  "defect": {
+    "kind": "swallowed-error",
+    "files": [
+      "src/notes.js"
+    ],
+    "near": "console.warn(\"could not save notes:\"",
+    "note": "a failed write is logged and the request still succeeds, against AC-2"
+  }
+}

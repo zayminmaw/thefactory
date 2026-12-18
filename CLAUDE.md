@@ -35,6 +35,7 @@ If a task conflicts with these rules, surface the conflict instead of silently r
 - Single test: `go test ./internal/engine -run TestFixerLoopAndMediumPushGate -v`
 - Lint: `make lint` (go vet + gofmt)
 - Live adapter tests against the real signed-in CLIs (uses plan quota; only when asked): `make test-live`
+- Measuring the factory (real claude CLI, uses plan quota; only when asked): `make eval-reviewer` (Reviewer vs planted bugs), `make bench` (fixed card suite). Scripted, no tokens: `EVAL_ALL=1 go test ./internal/engine -run TestReviewerEvalHarness`, `BENCH_FAKE=1 scripts/bench.sh`
 - Board: `make web` (build), `make web-test` (typecheck + vitest), `make gen` (regenerate the TS client from `api/openapi.yaml`)
 - Run on the host with scripted fake agents: `make dev-fake` → http://127.0.0.1:7777
 - Image: `make docker`; full stack: `docker compose up -d --build`

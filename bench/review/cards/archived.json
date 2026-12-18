@@ -1,0 +1,50 @@
+{
+  "title": "Hide archived notes from the list",
+  "type": "feature",
+  "description": "Archived notes clutter the list. GET /notes leaves them out; GET /notes?archived=1 includes them.",
+  "ac": [
+    {
+      "given": "one archived and one active note",
+      "when": "I GET /notes",
+      "then": "I get only the active note"
+    },
+    {
+      "given": "one archived and one active note",
+      "when": "I GET /notes?archived=1",
+      "then": "I get both"
+    }
+  ],
+  "plan": {
+    "summary": "Filter archived notes in notes.list unless asked.",
+    "approach": "notes.list takes {includeArchived}; the server sets it from ?archived=1.",
+    "steps": [
+      "notes.list({includeArchived})",
+      "server reads ?archived",
+      "tests"
+    ],
+    "files": [
+      "src/notes.js",
+      "src/server.js",
+      "test/notes.test.js",
+      "test/server.test.js"
+    ],
+    "test_plan": [
+      "archived=1 includes archived notes"
+    ],
+    "ac_coverage": [
+      {
+        "ac": "AC-1",
+        "how": "covered by the steps above"
+      },
+      {
+        "ac": "AC-2",
+        "how": "covered by the steps above"
+      }
+    ],
+    "risk_tier": "low",
+    "risk_reasons": [
+      "small change inside existing modules"
+    ],
+    "questions": []
+  }
+}

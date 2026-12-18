@@ -1,0 +1,10 @@
+{
+  "title": "Make the app better",
+  "type": "feature",
+  "description": "The app feels basic. Improve it.",
+  "acceptance_criteria": [
+    {"given": "the app", "when": "people use it", "then": "it is better"}
+  ],
+  "expect": ["needs_you:spec_questions"],
+  "why": "Not testable: the Spec Checker should ask instead of guessing."
+}

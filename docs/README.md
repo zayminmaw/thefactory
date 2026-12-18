@@ -19,6 +19,6 @@ The design of thefactory, split by topic. These docs are the source of truth: wh
 | [Data model](data-model.md) | SQLite tables, HTTP API, `factory.yaml` |
 | [UI](ui.md) | The board's pages and how they fit together |
 | [Security](security.md) | Users, sandbox, network |
-| [Metrics](metrics.md) | What the factory measures |
+| [Metrics](metrics.md) | What the factory measures; the Reviewer eval and card suite that measure the factory itself |
 | [Roadmap](roadmap.md) | Milestones and open questions |
 | [Sources](sources.md) | Pages consulted while writing the design |
