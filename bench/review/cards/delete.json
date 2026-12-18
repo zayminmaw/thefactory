@@ -1,0 +1,49 @@
+{
+  "title": "Let owners delete notes",
+  "type": "feature",
+  "description": "Users want to remove notes they no longer need. Only the note's owner may delete it.",
+  "ac": [
+    {
+      "given": "ana owns a note",
+      "when": "ana sends DELETE /notes/:id",
+      "then": "the answer is 204 and the note is gone"
+    },
+    {
+      "given": "ana owns a note",
+      "when": "bo sends DELETE /notes/:id",
+      "then": "the answer is 403 and the note stays"
+    }
+  ],
+  "plan": {
+    "summary": "Add DELETE /notes/:id for the owner.",
+    "approach": "notes.remove deletes by id; the server route checks canEdit like archive does.",
+    "steps": [
+      "notes.remove(note)",
+      "DELETE route in server.js with the canEdit check",
+      "tests"
+    ],
+    "files": [
+      "src/notes.js",
+      "src/server.js",
+      "test/server.test.js"
+    ],
+    "test_plan": [
+      "owner deletes, then GET is 404"
+    ],
+    "ac_coverage": [
+      {
+        "ac": "AC-1",
+        "how": "covered by the steps above"
+      },
+      {
+        "ac": "AC-2",
+        "how": "covered by the steps above"
+      }
+    ],
+    "risk_tier": "low",
+    "risk_reasons": [
+      "small change inside existing modules"
+    ],
+    "questions": []
+  }
+}

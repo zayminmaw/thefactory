@@ -1,0 +1,12 @@
+{
+  "card": "search",
+  "expect": "defect",
+  "defect": {
+    "kind": "unsafe-input",
+    "files": [
+      "src/notes.js"
+    ],
+    "near": "new RegExp(q, \"i\")",
+    "note": "user text becomes a regular expression: '(' answers 500, and crafted patterns can hang the server"
+  }
+}

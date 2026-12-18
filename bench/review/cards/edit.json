@@ -1,0 +1,59 @@
+{
+  "title": "Edit notes",
+  "type": "feature",
+  "description": "Owners need to fix typos. PATCH /notes/:id with a JSON body changes the title, the body or both.",
+  "ac": [
+    {
+      "given": "ana owns a note",
+      "when": "ana PATCHes {\"title\": \"New\"}",
+      "then": "the title is New and updated_at changes"
+    },
+    {
+      "given": "ana owns a note",
+      "when": "ana PATCHes {\"body\": \"text\"}",
+      "then": "the body is text"
+    },
+    {
+      "given": "ana owns a note",
+      "when": "bo PATCHes it",
+      "then": "the answer is 403 and nothing changes"
+    }
+  ],
+  "plan": {
+    "summary": "Add notes.update and PATCH /notes/:id for the owner.",
+    "approach": "notes.update applies title and body; the route checks canEdit.",
+    "steps": [
+      "notes.update(note, changes)",
+      "PATCH route with canEdit",
+      "tests"
+    ],
+    "files": [
+      "src/notes.js",
+      "src/server.js",
+      "test/server.test.js"
+    ],
+    "test_plan": [
+      "owner edits title",
+      "other user gets 403"
+    ],
+    "ac_coverage": [
+      {
+        "ac": "AC-1",
+        "how": "covered by the steps above"
+      },
+      {
+        "ac": "AC-2",
+        "how": "covered by the steps above"
+      },
+      {
+        "ac": "AC-3",
+        "how": "covered by the steps above"
+      }
+    ],
+    "risk_tier": "low",
+    "risk_reasons": [
+      "small change inside existing modules"
+    ],
+    "questions": []
+  }
+}

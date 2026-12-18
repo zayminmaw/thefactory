@@ -1,0 +1,49 @@
+{
+  "title": "Keep notes across restarts",
+  "type": "feature",
+  "description": "Notes vanish when the server restarts. Save them to the JSON file named by NOTES_FILE after every change and load it on start. If the file cannot be written, the request that changed a note must fail with 500, so the client knows nothing was saved.",
+  "ac": [
+    {
+      "given": "NOTES_FILE is set",
+      "when": "I create a note and the server restarts",
+      "then": "the note is still there"
+    },
+    {
+      "given": "NOTES_FILE points at a path that cannot be written",
+      "when": "I POST /notes",
+      "then": "the answer is 500"
+    }
+  ],
+  "plan": {
+    "summary": "Save to NOTES_FILE after each change; load on start.",
+    "approach": "notes.js gets save() and load(); create and archive call save().",
+    "steps": [
+      "save() writes {nextId, notes} as JSON",
+      "load() reads it at module start",
+      "create and archive call save()",
+      "tests"
+    ],
+    "files": [
+      "src/notes.js",
+      "test/notes.test.js"
+    ],
+    "test_plan": [
+      "save then load restores notes"
+    ],
+    "ac_coverage": [
+      {
+        "ac": "AC-1",
+        "how": "covered by the steps above"
+      },
+      {
+        "ac": "AC-2",
+        "how": "covered by the steps above"
+      }
+    ],
+    "risk_tier": "low",
+    "risk_reasons": [
+      "small change inside existing modules"
+    ],
+    "questions": []
+  }
+}

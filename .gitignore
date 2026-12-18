@@ -12,3 +12,4 @@ sources/*
 /factory
 .claude/scheduled_tasks.lock
 .claude/settings.local.json
+bench/results/

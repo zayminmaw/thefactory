@@ -1,0 +1,9 @@
+{
+  "name": "notes-api",
+  "private": true,
+  "description": "A small team notes API, the sample app for thefactory's Reviewer eval.",
+  "scripts": {
+    "test": "node --test test/",
+    "lint": "node --check src/server.js && node --check src/notes.js && node --check src/access.js"
+  }
+}
