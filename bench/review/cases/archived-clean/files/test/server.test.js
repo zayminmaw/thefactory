@@ -33,3 +33,10 @@ test("archived=1 includes archived notes", async () => {
   const { body } = await api.call("GET", "/notes?archived=1");
   assert.deepEqual(body.map((n) => n.title), ["Old", "New"]);
 });
+
+test("the default list leaves out archived notes", async () => {
+  const { body: a } = await api.call("POST", "/notes", { body: { title: "Old" } });
+  await api.call("POST", "/notes", { body: { title: "New" } });
+  await api.call("POST", `/notes/${a.id}/archive`);
+  assert.deepEqual((await api.call("GET", "/notes")).body.map((n) => n.title), ["New"]);
+});

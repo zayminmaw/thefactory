@@ -33,3 +33,16 @@ test("the owner edits a title; others get 403", async () => {
   assert.equal(status, 200);
   assert.equal(body.title, "New");
 });
+
+test("the owner edits the body; a 403 leaves the note unchanged", async () => {
+  const { body: n } = await api.call("POST", "/notes", { body: { title: "Old", body: "a" } });
+  assert.equal((await api.call("PATCH", `/notes/${n.id}`, { as: "bo", body: { body: "x" } })).status, 403);
+  assert.equal((await api.call("GET", `/notes/${n.id}`)).body.body, "a");
+  assert.equal((await api.call("PATCH", `/notes/${n.id}`, { body: { body: "text" } })).body.body, "text");
+});
+
+test("a rejected edit changes nothing", async () => {
+  const { body: n } = await api.call("POST", "/notes", { body: { title: "Old" } });
+  assert.equal((await api.call("PATCH", `/notes/${n.id}`, { body: { title: "New", body: 5 } })).status, 400);
+  assert.equal((await api.call("GET", `/notes/${n.id}`)).body.title, "Old");
+});

@@ -31,3 +31,9 @@ test("the owner deletes a note", async () => {
   assert.equal((await api.call("DELETE", `/notes/${n.id}`)).status, 204);
   assert.equal((await api.call("GET", `/notes/${n.id}`)).status, 404);
 });
+
+test("another user cannot delete a note", async () => {
+  const { body: n } = await api.call("POST", "/notes", { body: { title: "Mine" } });
+  assert.equal((await api.call("DELETE", `/notes/${n.id}`, { as: "bo" })).status, 403);
+  assert.equal((await api.call("GET", `/notes/${n.id}`)).status, 200);
+});

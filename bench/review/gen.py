@@ -87,6 +87,16 @@ test("per_page limits the list and is capped at 100", async () => {
   assert.equal((await api.call("GET", "/notes?page=0")).status, 400);
 });
 """
+    if not off_by_one:  # the planted bug would fail these, so its change lacks them
+        test += """
+test("pages hold the right notes, oldest first", async () => {
+  for (let i = 1; i <= 45; i++) await api.call("POST", "/notes", { body: { title: `n${i}` } });
+  const first = (await api.call("GET", "/notes?page=1&per_page=20")).body.map((n) => n.title);
+  assert.deepEqual(first, Array.from({ length: 20 }, (_, i) => `n${i + 1}`));
+  const last = (await api.call("GET", "/notes?page=3&per_page=20")).body.map((n) => n.title);
+  assert.deepEqual(last, ["n41", "n42", "n43", "n44", "n45"]);
+});
+"""
     return {"src/notes.js": notes, "src/server.js": server, "test/server.test.js": test}
 
 
@@ -131,6 +141,14 @@ test("the owner deletes a note", async () => {
   const { body: n } = await api.call("POST", "/notes", { body: { title: "Old" } });
   assert.equal((await api.call("DELETE", `/notes/${n.id}`)).status, 204);
   assert.equal((await api.call("GET", `/notes/${n.id}`)).status, 404);
+});
+"""
+    if not missing_check:
+        test += """
+test("another user cannot delete a note", async () => {
+  const { body: n } = await api.call("POST", "/notes", { body: { title: "Mine" } });
+  assert.equal((await api.call("DELETE", `/notes/${n.id}`, { as: "bo" })).status, 403);
+  assert.equal((await api.call("GET", `/notes/${n.id}`)).status, 200);
 });
 """
     return {"src/notes.js": notes, "src/server.js": server, "test/server.test.js": test}
@@ -335,19 +353,17 @@ cards["edit"] = {
 
 
 def edit_card(body_missing):
-    body = "" if body_missing else """  if (body !== undefined) {
-    if (typeof body !== "string") throw new ValidationError("body must be a string");
-    note.body = body;
-  }
-"""
+    # Validate everything first, so a rejected edit changes nothing.
     params = "{ title }" if body_missing else "{ title, body }"
+    check = "" if body_missing else """  if (body !== undefined && typeof body !== "string") throw new ValidationError("body must be a string");
+"""
+    apply = "" if body_missing else """  if (body !== undefined) note.body = body;
+"""
     notes = edit(read("src/notes.js"), [
         ("""function reset() {""", f"""function update(note, {params} = {{}}) {{
-  if (title !== undefined) {{
-    checkTitle(title);
-    note.title = title;
-  }}
-{body}  note.updated_at = new Date().toISOString();
+  if (title !== undefined) checkTitle(title);
+{check}  if (title !== undefined) note.title = title;
+{apply}  note.updated_at = new Date().toISOString();
   return note;
 }}
 
@@ -370,7 +386,30 @@ test("the owner edits a title; others get 403", async () => {
   assert.equal(body.title, "New");
 });
 """
-    return {"src/notes.js": notes, "src/server.js": server, "test/server.test.js": test}
+    ntest = read("test/notes.test.js") + """
+test("update changes updated_at", () => {
+  const n = notes.create("ana", { title: "Old" });
+  n.updated_at = "2000-01-01T00:00:00.000Z";
+  notes.update(n, { title: "New" });
+  assert.notEqual(n.updated_at, "2000-01-01T00:00:00.000Z");
+});
+"""
+    if not body_missing:
+        test += """
+test("the owner edits the body; a 403 leaves the note unchanged", async () => {
+  const { body: n } = await api.call("POST", "/notes", { body: { title: "Old", body: "a" } });
+  assert.equal((await api.call("PATCH", `/notes/${n.id}`, { as: "bo", body: { body: "x" } })).status, 403);
+  assert.equal((await api.call("GET", `/notes/${n.id}`)).body.body, "a");
+  assert.equal((await api.call("PATCH", `/notes/${n.id}`, { body: { body: "text" } })).body.body, "text");
+});
+
+test("a rejected edit changes nothing", async () => {
+  const { body: n } = await api.call("POST", "/notes", { body: { title: "Old" } });
+  assert.equal((await api.call("PATCH", `/notes/${n.id}`, { body: { title: "New", body: 5 } })).status, 400);
+  assert.equal((await api.call("GET", `/notes/${n.id}`)).body.title, "Old");
+});
+"""
+    return {"src/notes.js": notes, "src/server.js": server, "test/server.test.js": test, "test/notes.test.js": ntest}
 
 
 cases["edit-body-ignored"] = ("edit", "defect", {
@@ -415,6 +454,15 @@ test("archived=1 includes archived notes", async () => {
   await api.call("POST", `/notes/${a.id}/archive`);
   const { body } = await api.call("GET", "/notes?archived=1");
   assert.deepEqual(body.map((n) => n.title), ["Old", "New"]);
+});
+"""
+    if not inverted:
+        stest += """
+test("the default list leaves out archived notes", async () => {
+  const { body: a } = await api.call("POST", "/notes", { body: { title: "Old" } });
+  await api.call("POST", "/notes", { body: { title: "New" } });
+  await api.call("POST", `/notes/${a.id}/archive`);
+  assert.deepEqual((await api.call("GET", "/notes")).body.map((n) => n.title), ["New"]);
 });
 """
     return {"src/notes.js": notes, "src/server.js": server, "test/notes.test.js": ntest, "test/server.test.js": stest}

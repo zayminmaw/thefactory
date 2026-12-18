@@ -35,14 +35,10 @@ function archive(note) {
 }
 
 function update(note, { title, body } = {}) {
-  if (title !== undefined) {
-    checkTitle(title);
-    note.title = title;
-  }
-  if (body !== undefined) {
-    if (typeof body !== "string") throw new ValidationError("body must be a string");
-    note.body = body;
-  }
+  if (title !== undefined) checkTitle(title);
+  if (body !== undefined && typeof body !== "string") throw new ValidationError("body must be a string");
+  if (title !== undefined) note.title = title;
+  if (body !== undefined) note.body = body;
   note.updated_at = new Date().toISOString();
   return note;
 }

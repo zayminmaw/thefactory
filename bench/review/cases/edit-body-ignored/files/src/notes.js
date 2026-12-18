@@ -35,10 +35,8 @@ function archive(note) {
 }
 
 function update(note, { title } = {}) {
-  if (title !== undefined) {
-    checkTitle(title);
-    note.title = title;
-  }
+  if (title !== undefined) checkTitle(title);
+  if (title !== undefined) note.title = title;
   note.updated_at = new Date().toISOString();
   return note;
 }
