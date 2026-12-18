@@ -6,6 +6,7 @@ package gitd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -20,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -443,6 +445,117 @@ func (s *Service) GetPR(ctx context.Context, upstream string, number int, withCh
 		}
 	}
 	return pr, nil
+}
+
+// FeedbackItem is one piece of feedback people left on a PR: a review, an
+// inline review comment or a conversation comment.
+type FeedbackItem struct {
+	Kind   string `json:"kind"` // review | inline | comment
+	Author string `json:"author"`
+	Bot    bool   `json:"bot,omitempty"`
+	State  string `json:"state,omitempty"` // review: changes_requested | commented
+	Path   string `json:"path,omitempty"`  // inline
+	Line   int    `json:"line,omitempty"`  // inline
+	Body   string `json:"body"`
+	URL    string `json:"url"`
+	At     string `json:"at"` // when it was written, RFC 3339 UTC
+}
+
+type ghUser struct {
+	Login string `json:"login"`
+	Type  string `json:"type"`
+}
+
+// feedbackPage is GitHub's page size; one page of each kind is read. Comments
+// are read since the last look, so only a PR with more than 100 reviews (or
+// 100 new comments of a kind between two looks) loses the excess.
+const feedbackPage = "100"
+
+// PRFeedback returns the feedback written on a PR after since (RFC 3339;
+// empty: all of it), oldest first. Approvals, pending and dismissed reviews,
+// and empty bodies are not feedback. An unchanged answer costs a 304.
+func (s *Service) PRFeedback(ctx context.Context, upstream string, number int, since string) ([]FeedbackItem, error) {
+	rp, t, err := s.repoAPI(upstream)
+	if err != nil {
+		return nil, err
+	}
+	var after time.Time
+	if since != "" {
+		if after, err = time.Parse(time.RFC3339, since); err != nil {
+			return nil, fmt.Errorf("feedback since %q: %w", since, err)
+		}
+	}
+	var out []FeedbackItem
+	add := func(it FeedbackItem, u ghUser) {
+		at, err := time.Parse(time.RFC3339, it.At)
+		it.Body = strings.TrimSpace(it.Body)
+		if err != nil || !at.After(after) || it.Body == "" && it.State != "changes_requested" {
+			return
+		}
+		it.Author, it.Bot = u.Login, u.Type == "Bot"
+		out = append(out, it)
+	}
+	// Comments take since (updated at or after it), so the page holds the
+	// newest ones however long the PR's history; reviews do not take it.
+	get := func(path string, withSince bool, v any) error {
+		q := url.Values{"per_page": {feedbackPage}}
+		if withSince && since != "" {
+			q.Set("since", since)
+		}
+		_, err := s.api(ctx, t, http.MethodGet, rp+"/"+path+"?"+q.Encode(), nil, v)
+		return err
+	}
+
+	var reviews []struct {
+		User        ghUser `json:"user"`
+		Body        string `json:"body"`
+		State       string `json:"state"`
+		HTMLURL     string `json:"html_url"`
+		SubmittedAt string `json:"submitted_at"`
+	}
+	if err := get(fmt.Sprintf("pulls/%d/reviews", number), false, &reviews); err != nil {
+		return nil, err
+	}
+	for _, r := range reviews {
+		if st := strings.ToLower(r.State); st == "changes_requested" || st == "commented" {
+			add(FeedbackItem{Kind: "review", State: st, Body: r.Body, URL: r.HTMLURL, At: r.SubmittedAt}, r.User)
+		}
+	}
+
+	var inline []struct {
+		User         ghUser `json:"user"`
+		Body         string `json:"body"`
+		Path         string `json:"path"`
+		Line         *int   `json:"line"`
+		OriginalLine *int   `json:"original_line"`
+		HTMLURL      string `json:"html_url"`
+		CreatedAt    string `json:"created_at"`
+	}
+	if err := get(fmt.Sprintf("pulls/%d/comments", number), true, &inline); err != nil {
+		return nil, err
+	}
+	for _, c := range inline {
+		line := 0
+		if l := cmp.Or(c.Line, c.OriginalLine); l != nil {
+			line = *l
+		}
+		add(FeedbackItem{Kind: "inline", Path: c.Path, Line: line, Body: c.Body, URL: c.HTMLURL, At: c.CreatedAt}, c.User)
+	}
+
+	var comments []struct {
+		User      ghUser `json:"user"`
+		Body      string `json:"body"`
+		HTMLURL   string `json:"html_url"`
+		CreatedAt string `json:"created_at"`
+	}
+	if err := get(fmt.Sprintf("issues/%d/comments", number), true, &comments); err != nil {
+		return nil, err
+	}
+	for _, c := range comments {
+		add(FeedbackItem{Kind: "comment", Body: c.Body, URL: c.HTMLURL, At: c.CreatedAt}, c.User)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].At < out[j].At })
+	return out, nil
 }
 
 // checksMatter reports whether a PR's checks can change what the merge

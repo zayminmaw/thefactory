@@ -1,0 +1,12 @@
+{
+  "card": "edit",
+  "expect": "defect",
+  "defect": {
+    "kind": "acceptance-criterion-missed",
+    "files": [
+      "src/notes.js"
+    ],
+    "near": "function update(note, { title } = {}) {",
+    "note": "PATCH ignores body, so AC-2 is not met"
+  }
+}

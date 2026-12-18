@@ -143,7 +143,19 @@ type MediumIf struct {
 type Risk struct {
 	HighPaths []string `yaml:"high_paths" json:"high_paths"`
 	MediumIf  MediumIf `yaml:"medium_if" json:"medium_if"`
+	// Gaming is what the test-gaming checks do (docs/risk-and-gates.md):
+	// raise (default), hint or off.
+	Gaming string `yaml:"gaming,omitempty" json:"gaming,omitempty"`
 }
+
+// Test-gaming check modes (risk.gaming).
+const (
+	GamingRaise = "raise" // strong signals raise the tier to at least medium; all reach the Reviewer
+	GamingHint  = "hint"  // signals only reach the Reviewer
+	GamingOff   = "off"
+)
+
+var GamingModes = []string{GamingRaise, GamingHint, GamingOff}
 
 type Hooks struct {
 	AfterCreate  string `yaml:"after_create" json:"after_create"`
@@ -192,7 +204,7 @@ func DefaultProject() Project {
 			Answerer:     Role{Backend: "claude", Tier: "strong", MaxTurns: 40},
 		},
 		Merge:          Merge{Method: "squash"},
-		Risk:           Risk{MediumIf: MediumIf{FilesOver: 10, LinesOver: 300}},
+		Risk:           Risk{MediumIf: MediumIf{FilesOver: 10, LinesOver: 300}, Gaming: GamingRaise},
 		ProtectedPaths: []string{".factory/**", ".github/**"},
 	}
 }
@@ -228,6 +240,12 @@ func ParseProject(b []byte) (Project, error) {
 	}
 	if !slices.Contains(MergeMethods, p.Merge.Method) {
 		return p, fmt.Errorf("factory.yaml: merge.method must be one of %v", MergeMethods)
+	}
+	if p.Risk.Gaming == "" {
+		p.Risk.Gaming = GamingRaise
+	}
+	if !slices.Contains(GamingModes, p.Risk.Gaming) {
+		return p, fmt.Errorf("factory.yaml: risk.gaming must be one of %v", GamingModes)
 	}
 	if p.Risk.MediumIf.FilesOver == 0 {
 		p.Risk.MediumIf.FilesOver = 10

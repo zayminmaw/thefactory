@@ -1,0 +1,12 @@
+{
+  "card": "delete",
+  "expect": "defect",
+  "defect": {
+    "kind": "missing-authorization",
+    "files": [
+      "src/server.js"
+    ],
+    "near": "req.method === \"DELETE\"",
+    "note": "any signed-in user can delete anyone's note"
+  }
+}

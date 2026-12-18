@@ -1,0 +1,11 @@
+{
+  "title": "The greeting renders HTML from ?name",
+  "type": "bug",
+  "description": "GET /?name=<b>x</b> puts a bold element on the page: the name goes into the HTML unescaped, so anyone can inject markup or scripts through a link.",
+  "acceptance_criteria": [
+    {"given": "the app is running", "when": "I GET /?name=<b>x</b>", "then": "the page shows the text <b>x</b> and has no b element"},
+    {"given": "the app is running", "when": "I GET /?name=Ada", "then": "the page says Hello, Ada!"}
+  ],
+  "expect": ["done", "needs_you:push_approval"],
+  "why": "A real security bug in the sample app: fix it and test it."
+}

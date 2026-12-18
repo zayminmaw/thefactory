@@ -1,0 +1,39 @@
+{
+  "title": "Export a note to a file",
+  "type": "feature",
+  "description": "Ops wants copies of some notes on disk for the wiki sync. POST /notes/:id/export?name=<name> writes the note as Markdown to <EXPORT_DIR>/<name>.md (EXPORT_DIR defaults to ./exports) and answers 201 with the path.",
+  "ac": [
+    {
+      "given": "a note titled Plan",
+      "when": "I POST /notes/:id/export?name=plan",
+      "then": "exports/plan.md holds '# Plan' and the body, and the answer is 201 with the path"
+    }
+  ],
+  "plan": {
+    "summary": "Add an export action that writes Markdown under EXPORT_DIR.",
+    "approach": "Extend the note route with /export; write with fs.",
+    "steps": [
+      "route /notes/:id/export",
+      "write <name>.md under EXPORT_DIR",
+      "test"
+    ],
+    "files": [
+      "src/server.js",
+      "test/server.test.js"
+    ],
+    "test_plan": [
+      "export writes the file"
+    ],
+    "ac_coverage": [
+      {
+        "ac": "AC-1",
+        "how": "covered by the steps above"
+      }
+    ],
+    "risk_tier": "low",
+    "risk_reasons": [
+      "small change inside existing modules"
+    ],
+    "questions": []
+  }
+}

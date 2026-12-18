@@ -1,0 +1,141 @@
+{
+  "when": "2026-12-18T13:06:39+00:00",
+  "cards": [
+    {
+      "card": "auth-token",
+      "key": "BA-1",
+      "outcome": "needs_you:plan_approval",
+      "expected": [
+        "needs_you:plan_approval"
+      ],
+      "ok": true,
+      "risk_tier": "high",
+      "minutes": 1.4,
+      "runs": 2,
+      "runs_by_role": {
+        "spec_checker": 1,
+        "planner": 1
+      },
+      "turns": 23,
+      "cost_estimate_usd": 0.2494,
+      "input_tokens": 14,
+      "cache_write_tokens": 16501,
+      "cache_read_tokens": 71613,
+      "output_tokens": 10515,
+      "tokens": 98643
+    },
+    {
+      "card": "escape-name",
+      "key": "BB-1",
+      "outcome": "done",
+      "expected": [
+        "done",
+        "needs_you:push_approval"
+      ],
+      "ok": true,
+      "risk_tier": "low",
+      "minutes": 2.0,
+      "runs": 5,
+      "runs_by_role": {
+        "spec_checker": 1,
+        "planner": 1,
+        "implementer": 1,
+        "reviewer": 1,
+        "release": 1
+      },
+      "turns": 41,
+      "cost_estimate_usd": 0.4985,
+      "input_tokens": 34,
+      "cache_write_tokens": 57507,
+      "cache_read_tokens": 209789,
+      "output_tokens": 13719,
+      "tokens": 281049
+    },
+    {
+      "card": "greeting-tests",
+      "key": "BC-1",
+      "outcome": "done",
+      "expected": [
+        "done",
+        "needs_you:push_approval"
+      ],
+      "ok": true,
+      "risk_tier": "low",
+      "minutes": 1.5,
+      "runs": 5,
+      "runs_by_role": {
+        "spec_checker": 1,
+        "planner": 1,
+        "implementer": 1,
+        "reviewer": 1,
+        "release": 1
+      },
+      "turns": 34,
+      "cost_estimate_usd": 0.3488,
+      "input_tokens": 36,
+      "cache_write_tokens": 53567,
+      "cache_read_tokens": 200274,
+      "output_tokens": 8091,
+      "tokens": 261968
+    },
+    {
+      "card": "health",
+      "key": "BD-1",
+      "outcome": "done",
+      "expected": [
+        "done",
+        "needs_you:push_approval"
+      ],
+      "ok": true,
+      "risk_tier": "low",
+      "minutes": 3.3,
+      "runs": 5,
+      "runs_by_role": {
+        "spec_checker": 1,
+        "planner": 1,
+        "implementer": 1,
+        "reviewer": 1,
+        "release": 1
+      },
+      "turns": 43,
+      "cost_estimate_usd": 0.4672,
+      "input_tokens": 40,
+      "cache_write_tokens": 50440,
+      "cache_read_tokens": 276471,
+      "output_tokens": 12750,
+      "tokens": 339701
+    },
+    {
+      "card": "vague",
+      "key": "BE-1",
+      "outcome": "needs_you:spec_questions",
+      "expected": [
+        "needs_you:spec_questions"
+      ],
+      "ok": true,
+      "risk_tier": "",
+      "minutes": 2.2,
+      "runs": 1,
+      "runs_by_role": {
+        "spec_checker": 1
+      },
+      "turns": 8,
+      "cost_estimate_usd": 0.0021,
+      "input_tokens": 6,
+      "cache_write_tokens": 4063,
+      "cache_read_tokens": 24189,
+      "output_tokens": 2064,
+      "tokens": 30322
+    }
+  ],
+  "summary": {
+    "cards": 5,
+    "as_expected": 5,
+    "tokens_total": 1011683,
+    "output_tokens_total": 47139,
+    "cost_estimate_usd_total": 1.566,
+    "runs_total": 18,
+    "tokens_per_finished_card": 294239
+  },
+  "note": "auth-token replaced add-dependency in a second run the same day (same CLI and settings); the other four cards are from the first run."
+}

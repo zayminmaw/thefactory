@@ -90,6 +90,7 @@ func (s *Server) Router() http.Handler {
 		r.Post("/cards/{id}/cancel", act(invalidOnErr(e.CancelCardRun)))
 		r.Post("/cards/{id}/unlock-tests", act(e.UnlockTests))
 		r.Post("/cards/{id}/merged", act(e.MarkMergedByHand))
+		r.Post("/cards/{id}/rebase", act(e.RefreshCard))
 		r.Get("/cards/{id}/pr", get(e.CardPRView))
 
 		r.Get("/artifacts/{id}", s.getArtifact)

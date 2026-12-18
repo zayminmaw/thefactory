@@ -21,7 +21,7 @@ import (
 
 // Request is one operation, sent as a JSON line over the Unix socket.
 type Request struct {
-	Op       string `json:"op"`       // sync | push | remove | token_status | token_set | token_clear | pr_open | pr_get | pr_merge | prs_merged | check_remote
+	Op       string `json:"op"`       // sync | push | remove | token_status | token_set | token_clear | pr_open | pr_get | pr_merge | prs_merged | check_remote | pr_feedback
 	Project  string `json:"project"`  // project name (mirror dir name)
 	Upstream string `json:"upstream"` // remote URL or local path
 	WorkRepo string `json:"workrepo"` // factory's working clone (push only)
@@ -35,18 +35,20 @@ type Request struct {
 	SHA      string `json:"sha,omitempty"`     // pr_merge: the expected head
 	Method   string `json:"method,omitempty"`  // pr_merge
 	Numbers  []int  `json:"numbers,omitempty"` // prs_merged
+	Since    string `json:"since,omitempty"`   // pr_feedback
 }
 
 type Response struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 	// Permanent: retrying will not fix Error (IsPermanent).
-	Permanent bool         `json:"permanent,omitempty"`
-	SHA       string       `json:"sha,omitempty"`
-	Token     *TokenStatus `json:"token,omitempty"`
-	PR        *PR          `json:"pr,omitempty"`
-	Remote    *RemoteCheck `json:"remote,omitempty"`
-	Merged    []int        `json:"merged,omitempty"` // prs_merged
+	Permanent bool           `json:"permanent,omitempty"`
+	SHA       string         `json:"sha,omitempty"`
+	Token     *TokenStatus   `json:"token,omitempty"`
+	PR        *PR            `json:"pr,omitempty"`
+	Remote    *RemoteCheck   `json:"remote,omitempty"`
+	Merged    []int          `json:"merged,omitempty"`   // prs_merged
+	Feedback  []FeedbackItem `json:"feedback,omitempty"` // pr_feedback
 }
 
 // Pusher is what the server uses; Service implements it in-process and
@@ -72,6 +74,8 @@ type GitHub interface {
 	// MergedPRs returns those of numbers that GitHub reports merged.
 	MergedPRs(ctx context.Context, upstream string, numbers []int) ([]int, error)
 	MergePR(ctx context.Context, upstream string, number int, sha, method, title string) (PR, error)
+	// PRFeedback returns reviews and comments written on a PR after since.
+	PRFeedback(ctx context.Context, upstream string, number int, since string) ([]FeedbackItem, error)
 	CheckRemote(ctx context.Context, upstream string) (RemoteCheck, error)
 }
 
@@ -249,6 +253,12 @@ func (s *Service) Handle(ctx context.Context, r Request) Response {
 		return Response{OK: true, Merged: merged}
 	case "check_remote":
 		return reply(s.CheckRemote(ctx, r.Upstream))
+	case "pr_feedback":
+		items, err := s.PRFeedback(ctx, r.Upstream, r.Number, r.Since)
+		if err != nil {
+			return reply(nil, err)
+		}
+		return Response{OK: true, Feedback: items}
 	}
 	return Response{Error: "unknown op " + r.Op}
 }

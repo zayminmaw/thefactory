@@ -819,18 +819,7 @@ func (e *Engine) ciAndFix(ctx context.Context, se *stageEnv, gen int64, fast boo
 	}
 	runCI := func(label string) (ci.Result, error) {
 		files, _ := e.changedFiles(ctx, se)
-		res := ci.Run(ctx, e.Runner, se.wt, se.cfg.Commands, ci.Options{Fast: fast, ChangedFiles: files})
-		if ctx.Err() != nil {
-			return res, ctx.Err()
-		}
-		// The Reviewer's CI summary reads the latest CI log, so it must be saved.
-		if _, err := e.saveArtifact(ctx, se.card.ID, 0, "ci_log", label, []byte(res.Log()), ""); err != nil {
-			return res, err
-		}
-		for _, f := range res.Flaky {
-			e.Store.RecordFlaky(ctx, se.proj.ID, se.card.ID, "test", f)
-		}
-		return res, nil
+		return e.runCI(ctx, se, label, ci.Options{Fast: fast, ChangedFiles: files})
 	}
 	res, err := runCI("CI")
 	if err != nil || res.OK {
@@ -876,8 +865,12 @@ func (e *Engine) ciAndFix(ctx context.Context, se *stageEnv, gen int64, fast boo
 			return e.askOrAnswer(ctx, se.card.ID, gen, RoleFixer, col, ar.Questions)
 		}
 		tries = append(tries, fmt.Sprintf("- Try %d: %s (root cause: %s)", try, fo.Summary, fo.RootCause))
-		if _, err := gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: fix CI (try %d)", se.card.Key, try)); err != nil {
+		committed, err := gitx.CommitAll(ctx, e.Runner, se.wt, fmt.Sprintf("%s: fix CI (try %d)", se.card.Key, try))
+		if err != nil {
 			return e.guardStop(ctx, se.card.ID, gen, col, fmt.Errorf("commit the Fixer's work: %w", err))
+		}
+		if committed {
+			e.flagFixerTestsOnly(ctx, se, gen, try)
 		}
 		if err := e.guardChecks(ctx, se); err != nil {
 			return e.guardStop(ctx, se.card.ID, gen, col, err)
@@ -895,6 +888,23 @@ func (e *Engine) ciAndFix(ctx context.Context, se *stageEnv, gen int64, fast boo
 	}
 	return e.stop(ctx, se.card.ID, gen, "fixer_exhausted", col, "CI still failing after the Fixer's tries",
 		map[string]any{"tries": tries, "failing_step": res.FailedStep, "log": res.TrimmedLog(4000)})
+}
+
+// runCI runs the project's CI in the card's worktree, saves the log as a
+// ci_log artifact (the Reviewer's CI summary reads the latest) and records
+// flaky tests.
+func (e *Engine) runCI(ctx context.Context, se *stageEnv, label string, opts ci.Options) (ci.Result, error) {
+	res := ci.Run(ctx, e.Runner, se.wt, se.cfg.Commands, opts)
+	if ctx.Err() != nil {
+		return res, ctx.Err()
+	}
+	if _, err := e.saveArtifact(ctx, se.card.ID, 0, "ci_log", label, []byte(res.Log()), ""); err != nil {
+		return res, err
+	}
+	for _, f := range res.Flaky {
+		e.Store.RecordFlaky(ctx, se.proj.ID, se.card.ID, "test", f)
+	}
+	return res, nil
 }
 
 func (e *Engine) diffText(ctx context.Context, se *stageEnv) (string, error) {
@@ -935,6 +945,22 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 		return err
 	}
 	ruleTier, reasons := risk.Evaluate(se.cfg, risk.DiffInput{Files: stats, BaseTopLevel: baseTop, BaseHasCommits: se.hasCommits})
+	diff, err := e.diffText(ctx, se)
+	if err != nil {
+		return err
+	}
+	var signals []risk.Signal
+	if se.cfg.Risk.Gaming != config.GamingOff {
+		signals = risk.Gaming(diff)
+	}
+	if se.cfg.Risk.Gaming == config.GamingRaise {
+		for _, s := range signals {
+			if s.Strong {
+				ruleTier = board.MaxTier(ruleTier, board.TierMedium)
+				reasons = append(reasons, s.Reason())
+			}
+		}
+	}
 	e.updateCard(ctx, cardID, gen, func(c *store.Card) {
 		nt := board.MaxTier(c.RiskTier, ruleTier)
 		if nt != c.RiskTier {
@@ -945,9 +971,16 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 		c.RiskTier = nt
 		se.card.RiskTier = nt
 	})
-	diff, err := e.diffText(ctx, se)
-	if err != nil {
-		return err
+	// The Reviewer sees the diff's signals and any Fixer try the commit
+	// check flagged (recorded as a risk reason).
+	checks := signalList(signals)
+	if checks != "" {
+		e.note(ctx, cardID, "system", "note", "The diff checks flagged patterns that can mean tests were gamed (the Reviewer judges them):\n"+checks)
+	}
+	for _, r := range se.card.RiskReasons {
+		if strings.HasPrefix(r, risk.GamingReasonPrefix+risk.KindLabel(risk.SigFixerTestsOnly)) {
+			checks += "- (strong) " + strings.TrimPrefix(r, risk.GamingReasonPrefix) + "\n"
+		}
 	}
 	ciSummary, err := e.ciSummary(ctx, cardID)
 	if err != nil {
@@ -963,11 +996,19 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 	if err != nil {
 		return err
 	}
-	// Reviewer independence: card, AC, plan, diff and CI summary only.
+	// Reviewer independence: card, AC, plan, diff, CI summary and the
+	// factory's own diff checks only.
+	sections := []section{plan, {Title: "Diff vs base", Body: "```diff\n" + packDiff(diff, 60000) + "\n```", Data: true},
+		{Title: "CI summary", Body: "```text\n" + ciSummary + "\n```"}}
+	if checks != "" {
+		sections = append(sections, section{Title: "Diff checks (fixed code; may be false alarms)", Data: true,
+			Body: "These lines match patterns that often mean tests were made to pass instead of the code being made right. " +
+				"Look at each one. Report it as a finding only if it is a real problem in this change.\n\n" + checks})
+	}
+	sections = append(sections, e.memorySection(se.wt, cardText(se.card)))
 	res, err := e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleReviewer, Dir: se.wt, BashAllow: allow,
-		Prompt: "Review this change against the card and its acceptance criteria. Be skeptical; you did not write it.",
-		Sections: []section{plan, {Title: "Diff vs base", Body: "```diff\n" + packDiff(diff, 60000) + "\n```", Data: true},
-			{Title: "CI summary", Body: "```text\n" + ciSummary + "\n```"}, e.memorySection(se.wt, cardText(se.card))}})
+		Prompt:   "Review this change against the card and its acceptance criteria. Be skeptical; you did not write it.",
+		Sections: sections})
 	if err != nil {
 		return err
 	}
@@ -990,6 +1031,42 @@ func (e *Engine) stageReview(ctx context.Context, cardID, gen int64) error {
 		})
 	}
 	return e.sendBack(ctx, cardID, gen, se.cfg, board.Review, "Reviewer: "+rv.Summary)
+}
+
+// flagFixerTestsOnly checks a Fixer try just committed: one that changed
+// only test files is a strong test-gaming signal. In raise mode it raises
+// the tier to at least medium with the signal as the reason (the Reviewer,
+// if one runs after, sees it); in both modes it is posted on the thread.
+func (e *Engine) flagFixerTestsOnly(ctx context.Context, se *stageEnv, gen int64, try int) {
+	if se.cfg.Risk.Gaming == config.GamingOff {
+		return
+	}
+	files, err := gitx.ChangedFiles(ctx, e.Runner, se.wt, "HEAD^", "HEAD")
+	if err != nil || !risk.TestsOnly(files) {
+		return
+	}
+	sig := risk.Signal{Kind: risk.SigFixerTestsOnly, Strong: true, File: strings.Join(files, ", "), Detail: fmt.Sprintf("fix CI (try %d) changed only tests", try)}
+	e.note(ctx, se.card.ID, "system", "note", "The commit check flagged a pattern that can mean tests were gamed:\n"+signalList([]risk.Signal{sig}))
+	if se.cfg.Risk.Gaming == config.GamingRaise {
+		e.updateCard(ctx, se.card.ID, gen, func(c *store.Card) {
+			c.RiskReasons = mergeReasons(c.RiskReasons, []string{sig.Reason()})
+			c.RuleTier = board.MaxTier(c.RuleTier, board.TierMedium)
+			c.RiskTier = board.MaxTier(c.RiskTier, board.TierMedium)
+			se.card.RiskTier, se.card.RiskReasons = c.RiskTier, c.RiskReasons
+		})
+	}
+}
+
+func signalList(signals []risk.Signal) string {
+	var b strings.Builder
+	for _, s := range signals {
+		w := "hint"
+		if s.Strong {
+			w = "strong"
+		}
+		fmt.Fprintf(&b, "- (%s) %s\n", w, s)
+	}
+	return b.String()
 }
 
 // sendBack returns a card to Building from Review or Verifying, counting
@@ -1020,32 +1097,33 @@ func (e *Engine) sendBack(ctx context.Context, cardID, gen int64, cfg config.Pro
 // ---------------------------------------------------------------- Verifying
 
 // rebase puts the branch on the latest default branch (the caller has just
-// synced). On conflict the Implementer gets one try; otherwise Needs you.
-func (e *Engine) rebase(ctx context.Context, se *stageEnv, gen int64) error {
+// synced). On conflict the Implementer gets one try; resolved reports that
+// it succeeded. If it fails, the card goes to Needs you.
+func (e *Engine) rebase(ctx context.Context, se *stageEnv, gen int64) (resolved bool, err error) {
 	if !se.hasCommits {
-		return nil
+		return false, nil
 	}
 	base := se.base()
-	if _, err := e.Runner.Git(ctx, se.wt, "rebase", "-q", base); err == nil {
-		return nil
+	if _, err := e.Runner.Git(ctx, se.wt, "rebase", "-q", base); err == nil || e.settleChangelogConflicts(ctx, se.wt) {
+		return false, nil
 	}
 	e.Runner.Git(ctx, se.wt, "rebase", "--abort")
 	plan, err := e.planSection(ctx, se.card.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, err = e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleImplementer, Dir: se.wt,
 		Prompt:   fmt.Sprintf("Rebase this branch onto %s with `git rebase %s`, resolve every conflict keeping both sides' intent, and finish the rebase. Do not push.", base, base),
 		Sections: []section{plan}})
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, statErr := os.Stat(filepath.Join(e.WS.RepoPath(se.proj.Name), ".git", "worktrees", se.card.Key, "rebase-merge"))
 	if _, err := e.Runner.Git(ctx, se.wt, "merge-base", "--is-ancestor", base, "HEAD"); err == nil && statErr != nil {
-		return nil
+		return true, nil
 	}
 	e.Runner.Git(ctx, se.wt, "rebase", "--abort")
-	return e.stop(ctx, se.card.ID, gen, "escalation", board.Verifying, "rebase onto "+base+" has conflicts the Implementer could not resolve", nil)
+	return false, e.stop(ctx, se.card.ID, gen, "escalation", board.Verifying, "rebase onto "+base+" has conflicts the Implementer could not resolve", nil)
 }
 
 func (e *Engine) reportsDir(se *stageEnv, label string) string {
@@ -1061,8 +1139,18 @@ func (e *Engine) stageVerifying(ctx context.Context, cardID, gen int64) error {
 		return err
 	}
 	// 1. Rebase on the latest default branch (ensureWorktree just synced).
-	if err := e.rebase(ctx, se, gen); err != nil {
+	// Conflicts the Implementer resolved are new code nobody reviewed: the
+	// card goes back through Review, and the next Verifying rebase is a no-op.
+	resolved, err := e.rebase(ctx, se, gen)
+	if err != nil {
 		return err
+	}
+	if resolved {
+		return e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
+			c.ReviewRound = 0
+			e.note(ctx, c.ID, "system", "note", "The Implementer resolved rebase conflicts with "+se.base()+": the Reviewer looks at the change again.")
+			return e.move(ctx, c, board.Review, "system", "rebase conflicts resolved; reviewing again")
+		})
 	}
 	cfg, err := e.loadProjectConfig(se.proj, se.wt)
 	if err != nil {
@@ -1124,6 +1212,50 @@ func (e *Engine) stageVerifying(ctx context.Context, cardID, gen int64) error {
 		}
 		return e.escalateOrSkip(ctx, c, p, "push_approval", board.Done, c.RiskTier+"-risk change ready to push", map[string]any{"tier": c.RiskTier, "preview_port": c.PreviewPort})
 	})
+}
+
+// settleChangelogConflicts finishes a stopped rebase whose only conflicts
+// are in CHANGELOG.md, by keeping the default branch's version: every card
+// adds an entry there, so any two cards in flight conflict on it once one
+// merges, and Verifying's release step writes this card's entry again after
+// the rebase. It reports whether the rebase finished; on any other conflict
+// it leaves the rebase stopped for the caller.
+func (e *Engine) settleChangelogConflicts(ctx context.Context, wt string) bool {
+	git := func(args ...string) error {
+		_, err := e.Runner.Git(ctx, wt, append([]string{"-c", "core.editor=true", "-c", "user.name=" + gitx.UserName, "-c", "user.email=" + gitx.UserEmail}, args...)...)
+		return err
+	}
+	for range 100 { // one round per replayed commit at most
+		if git("rev-parse", "-q", "--verify", "REBASE_HEAD") != nil {
+			return false // not stopped on a commit
+		}
+		out, err := e.Runner.Git(ctx, wt, "diff", "--name-only", "--diff-filter=U")
+		if err != nil {
+			return false
+		}
+		step := "--continue"
+		switch strings.TrimSpace(out) {
+		case "CHANGELOG.md":
+			// During a rebase "ours" is the branch being rebased onto.
+			if git("checkout", "--ours", "--", "CHANGELOG.md") != nil || git("add", "--", "CHANGELOG.md") != nil {
+				return false
+			}
+			if git("diff", "--cached", "--quiet") == nil {
+				step = "--skip" // the commit only touched the changelog: now empty
+			}
+		case "":
+			if git("diff", "--cached", "--quiet") != nil {
+				return false
+			}
+			step = "--skip" // stopped on a commit that became empty
+		default:
+			return false
+		}
+		if git("rebase", step) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // runE2E runs the E2E command. passed/why report the tests; err means the

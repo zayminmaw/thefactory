@@ -34,7 +34,7 @@ Solid arrows are the automatic path. Dashed arrows are escalations into Needs yo
 | Review | Reviewer | CI green | Reviewer passes, or sends findings back to Building (max 2 rounds, then Needs you) |
 | Verifying | Fixed steps, Release | Review passes | Full suite, preview and Playwright pass. Low risk pushes its branch and goes to Done; medium/high go to Needs you |
 | Needs you | Gatekeeper | Any gate or escalation | The human answers, approves or rejects; the card returns to the column that asked |
-| Done | — | Branch pushed; the user opens and merges the PR. Until then the card shows Not merged. A git fetch every 5 minutes, or **Check for merges** on the board, adds a Merged badge once the branch lands by a merge commit, fast-forward, rebase merge or squash merge. **Mark merged** in the card menu sets it by hand | — |
+| Done | — | Branch pushed; the user opens and merges the PR. Until then the card shows Not merged. A git fetch every 5 minutes, or **Check for merges** on the board, adds a Merged badge once the branch lands by a merge commit, fast-forward, rebase merge or squash merge. **Mark merged** in the card menu sets it by hand. A pushed, unmerged card can leave Done again, only by the factory: a rebase with conflicts or failing CI sends it to Verifying, and pull request feedback sends it to Building ([GitHub](github.md#keeping-the-branch-current)). Its PR stays and the next push updates it | — |
 
 Each column has an **auto/manual switch** (as in Mastra Factory). In manual mode a card waits for a human drag before the stage's agent runs. Defaults: every column on auto, except To do → Ready, which is always a human drag.
 

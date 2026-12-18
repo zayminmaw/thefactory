@@ -18,10 +18,12 @@ export function GitHubTokenPanel() {
   const toast = useToast();
   const status = useGitHubToken();
   const [token, setToken] = useState("");
+  const [replacing, setReplacing] = useState(false);
   const save = useMutation({
     mutationFn: () => unwrap(api.PUT("/api/github/token", { body: { token } })),
     onSuccess: (st) => {
       setToken("");
+      setReplacing(false);
       qc.setQueryData(qk.githubToken, st);
       qc.invalidateQueries({ queryKey: qk.remoteAll });
       toast(`GitHub token saved for ${st.login}`, "ok");
@@ -36,6 +38,8 @@ export function GitHubTokenPanel() {
     },
   });
   const st = status.data;
+  // A working token folds the how-to and the form behind "Replace token".
+  const showForm = !st?.set || !!st.error || replacing;
   return (
     <Panel
       title="GitHub"
@@ -61,6 +65,11 @@ export function GitHubTokenPanel() {
                 {st.expires ? <span className="text-ink-muted"> · expires {st.expires}</span> : <span className="text-ink-muted"> · no expiry</span>}
               </span>
               <span className="flex-1" />
+              {!showForm && (
+                <Button size="xs" variant="ghost" onClick={() => setReplacing(true)}>
+                  Replace token
+                </Button>
+              )}
               <Button
                 size="xs"
                 variant="danger-ghost"
@@ -72,41 +81,57 @@ export function GitHubTokenPanel() {
             </div>
           )}
           {st?.error && <ErrorText error={st.error} />}
-          <ol className="list-decimal space-y-1 pl-5 text-[13px] text-ink-muted">
-            <li>
-              <a className="text-accent underline" href={TOKEN_URL} target="_blank" rel="noreferrer">
-                Create a fine-grained token
-              </a>{" "}
-              with access to only the repositories the factory works on.
-            </li>
-            <li>
-              Repository permissions: <b>Contents</b> read and write, <b>Pull requests</b> read and write, <b>Commit statuses</b> read. GitHub adds{" "}
-              <b>Metadata</b> read itself.
-            </li>
-            <li>Paste it here and save.</li>
-          </ol>
-          <form
-            className="flex items-end gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (token.trim()) save.mutate();
-            }}
-          >
-            <Field label={st?.set ? "Replace token" : "Token"} className="flex-1">
-              <input
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="github_pat_…"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-              />
-            </Field>
-            <Button type="submit" variant="primary" size="md" disabled={!token.trim() || save.isPending}>
-              {save.isPending ? "Checking…" : "Save"}
-            </Button>
-          </form>
-          {save.error && <ErrorText error={save.error} />}
+          {showForm && (
+            <>
+              <ol className="list-decimal space-y-1 pl-5 text-[13px] text-ink-muted">
+                <li>
+                  <a className="text-accent underline" href={TOKEN_URL} target="_blank" rel="noreferrer">
+                    Create a fine-grained token
+                  </a>{" "}
+                  with access to only the repositories the factory works on.
+                </li>
+                <li>
+                  Repository permissions: <b>Contents</b> read and write, <b>Pull requests</b> read and write, <b>Commit statuses</b> read. GitHub adds{" "}
+                  <b>Metadata</b> read itself.
+                </li>
+                <li>Paste it here and save.</li>
+              </ol>
+              <form
+                className="flex items-end gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (token.trim()) save.mutate();
+                }}
+              >
+                <Field label={st?.set ? "Replace token" : "Token"} className="flex-1">
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="github_pat_…"
+                    value={token}
+                    onChange={(e) => setToken(e.target.value)}
+                  />
+                </Field>
+                <Button type="submit" variant="primary" size="md" disabled={!token.trim() || save.isPending}>
+                  {save.isPending ? "Checking…" : "Save"}
+                </Button>
+                {replacing && (
+                  <Button
+                    variant="ghost"
+                    size="md"
+                    onClick={() => {
+                      setReplacing(false);
+                      setToken("");
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                )}
+              </form>
+              {save.error && <ErrorText error={save.error} />}
+            </>
+          )}
         </div>
       )}
     </Panel>
@@ -214,7 +239,7 @@ export function RemotePanel({ project }: { project: Project }) {
   );
 }
 
-/** Auto-merge for low tier and dark factory mode. */
+/** Auto-merge for low tier, dark factory mode, and what PR feedback does. */
 export function MergingPanel({ project }: { project: Project }) {
   const pid = project.id;
   const toast = useToast();
@@ -223,6 +248,8 @@ export function MergingPanel({ project }: { project: Project }) {
   const patch = usePatchProject(pid, {
     onSuccess: (_p, body) => {
       if (body.dark_factory !== undefined) toast(body.dark_factory ? "Dark factory mode is on" : "Dark factory mode is off", body.dark_factory ? "info" : "ok");
+      if (body.pr_feedback !== undefined)
+        toast(body.pr_feedback === "auto" ? "New PR feedback now reworks cards automatically" : "New PR feedback now waits for you in Needs you", "ok");
     },
   });
   const s = project.settings;
@@ -232,7 +259,10 @@ export function MergingPanel({ project }: { project: Project }) {
   const blocked = !!remote.data && !remote.data.can_merge;
   const whyBlocked = blocked ? `The factory cannot merge yet: ${remote.data?.cant_merge}` : undefined;
   return (
-    <Panel title="Merging" description="Which pull requests the factory merges itself, once GitHub's checks pass. The method comes from factory.yaml (merge.method, default squash).">
+    <Panel
+      title="Merging"
+      description="Which pull requests the factory merges itself, once GitHub's checks pass, and what it does with feedback on them. The method comes from factory.yaml (merge.method, default squash)."
+    >
       <div className="flex flex-col gap-4">
         {blocked && (
           <Callout tone="warn" icon={<IconAlert />}>
@@ -252,6 +282,22 @@ export function MergingPanel({ project }: { project: Project }) {
               </>
             }
           />
+        </div>
+        <div className="flex flex-col gap-1">
+          <Switch
+            checked={s.pr_feedback === "auto"}
+            onChange={(v) => patch.mutate({ pr_feedback: v ? "auto" : "ask" })}
+            label={
+              <>
+                <b className="font-semibold text-ink">Rework cards on pull request feedback automatically.</b> Off: new reviews and comments wait for
+                you in Needs you.
+              </>
+            }
+          />
+          <p className="pl-11 text-xs text-ink-muted">
+            On, any review or comment on a factory pull request (yours, a teammate's or a bot's) sends the card back to Building with the feedback, at most
+            three times per card; then it asks you. Anyone who can comment on the repository can then make agents run.
+          </p>
         </div>
         <div className="flex flex-col gap-2 rounded-lg border border-line p-3">
           <div className="flex items-center gap-3">

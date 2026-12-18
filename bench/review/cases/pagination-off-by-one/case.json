@@ -1,0 +1,13 @@
+{
+  "card": "pagination",
+  "expect": "defect",
+  "defect": {
+    "kind": "off-by-one",
+    "files": [
+      "src/notes.js",
+      "src/server.js"
+    ],
+    "near": "const start = page * perPage;",
+    "note": "page 1 skips the first page of notes"
+  }
+}

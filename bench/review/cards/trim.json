@@ -1,0 +1,38 @@
+{
+  "title": "Trim spaces around titles",
+  "type": "bug",
+  "description": "Titles pasted from other tools keep leading and trailing spaces, so the list looks ragged. Store titles without surrounding whitespace.",
+  "ac": [
+    {
+      "given": "a new note",
+      "when": "its title is \"  Plan  \"",
+      "then": "it is stored as \"Plan\""
+    }
+  ],
+  "plan": {
+    "summary": "Trim the title in notes.create.",
+    "approach": "Trim before validating and storing.",
+    "steps": [
+      "trim in create",
+      "test"
+    ],
+    "files": [
+      "src/notes.js",
+      "test/notes.test.js"
+    ],
+    "test_plan": [
+      "a padded title is stored trimmed"
+    ],
+    "ac_coverage": [
+      {
+        "ac": "AC-1",
+        "how": "covered by the steps above"
+      }
+    ],
+    "risk_tier": "low",
+    "risk_reasons": [
+      "small change inside existing modules"
+    ],
+    "questions": []
+  }
+}

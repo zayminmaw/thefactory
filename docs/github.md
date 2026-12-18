@@ -39,10 +39,12 @@ The merge watcher polls each auto-merge card's PR about once a minute:
 2. **Merged or closed on GitHub** → the card is marked merged, or gets a note that the PR was closed.
 3. **Head is not the pushed commit** → the branch changed outside the factory. Needs you; never merged.
 4. **Checks still running** (or, when the token cannot read check runs, a merge state of `unstable`), or GitHub still computing mergeability → wait. After 6 hours of waiting → Needs you.
-5. **A check failed**, the branch conflicts (`dirty`), is behind a base that must be up to date (`behind`), or branch protection still blocks it (`blocked`, for example a required review) → Needs you with the reason.
-6. Otherwise → merge with the pushed commit as the expected head, so GitHub refuses if anything moved.
+5. **The branch conflicts** (`dirty`) or is behind a base that must be up to date (`behind`) → the factory rebases it (see Keeping the branch current).
+6. **A check failed**, or branch protection still blocks it (`blocked`, for example a required review) → Needs you with the reason.
+7. **The default branch moved since the push** (the clone's `origin/<default>` is not in the pushed branch) → the factory rebases and tests it again first, so it never merges a change tested only against an older default branch.
+8. Otherwise → merge with the pushed commit as the expected head, so GitHub refuses if anything moved.
 
-The factory never force-merges, never uses admin bypass and never changes branch protection. From the **Merge blocked** gate the user can try the merge again (after fixing the cause on GitHub) or take the merge over, which turns auto-merge off for that card.
+The factory never force-merges, never uses admin bypass and never changes branch protection. From the **Merge blocked** gate the user can try the merge again (after fixing the cause on GitHub; this also lets the factory rebase it again) or take the merge over, which turns auto-merge off for that card.
 
 For every card with a PR, auto-merge or not, the merge check (every 5 minutes, and **Check for merges**) asks GitHub which of the project's PRs merged, in one list of its recently closed PRs, not one call per card. That also catches squash merges, which git ancestry cannot see. A PR that is not among the last 300 closed counts as not merged; git ancestry still finds a merge commit, and the user can mark the card merged.
 
@@ -54,7 +56,30 @@ GitHub allows 5,000 API calls an hour per token, and the watcher runs for hours 
 - **Checks only when they matter.** A PR that is closed, a draft, in conflict (`dirty`), or `clean` (mergeable with every check passed) needs no check reads.
 - **Hidden check runs are remembered.** When the token may not read check runs (a fine-grained token), gitd stops asking for an hour.
 - **Create first.** Opening a PR creates it straight away and looks for the open one only when GitHub answers that it exists (a re-push).
+- **Feedback reads are conditional too**, once per open PR per merge check: unchanged reviews and comments come back as 304s.
 - **Test** on a GitHub remote with a token reads the repository once, for its default branch and the push right, instead of also listing the remote with git.
+
+## Keeping the branch current
+
+A pushed card's branch falls behind as other work lands. The factory rebases it without an agent (`internal/engine/prfeedback.go`): it resets the card's worktree to the pushed commit, rebuilding the worktree if it was cleaned up, rebases onto `origin/<default>` and runs the full CI suite.
+
+- **A conflict only in `CHANGELOG.md`** → fixed code keeps the default branch's changelog and writes the card's entry back, as in Verifying; it then goes on as a clean rebase.
+- **Clean and green** → it pushes the branch again (gitd force-pushes `factory/*` branches only). The PR shows the new head; the card stays in Done, with a note, and the merge watcher waits for GitHub's checks on the new head.
+- **Conflicts, or CI fails on the new base** → the card goes back to Verifying. There the Implementer resolves the conflicts (one try), and then the card goes through Review again, because resolved conflicts are new code; the Fixer takes failing CI. The push then follows the usual gates for the card's tier.
+- **Already current** → a note says so.
+
+The merge watcher starts a rebase on its own for an auto-merge card (steps 5 and 7 above), at most twice per card. A third time, the card comes to Needs you as Merge blocked; **Try merge again** resets the count. For any pushed, unmerged card, the card menu's **Rebase onto default branch** starts one by hand; those do not count.
+
+## Pull request feedback
+
+Reviews and comments people leave on a factory PR reach the card. The merge check (every 5 minutes, and **Check for merges**) reads, for each open PR, what was written since the last look: reviews that request changes or comment with text, inline review comments, and conversation comments (`GET /pulls/{n}/reviews`, `/pulls/{n}/comments`, `/issues/{n}/comments`, conditional reads like the others; the token's Pull requests read permission covers them). Approvals, pending and dismissed reviews and empty bodies are not feedback. The card keeps the time of the newest feedback handled (`feedback_seen_at`), starting when its PR opens.
+
+**Project setup › Merging › Rework cards on pull request feedback automatically** chooses what new feedback does (`pr_feedback` in the project's settings, in SQLite, so no committed change can turn it on):
+
+- **Off (default, `ask`)** → the card goes to Needs you with a **PR feedback** gate, and the feedback is posted on its thread. **Send to the factory** reworks it (with the user's note added); **Ignore** leaves it in Done.
+- **On (`auto`)** → the card goes straight back to Building. After three such reworks of one card the next feedback comes to the gate instead, so a bot that comments on every push cannot loop. Anyone who can comment on the repository can then make agents run and spend the plan.
+
+A rework sends the card back to Building with the feedback as its hint: who wrote each point, where, and the text. The hint says the text was written on GitHub, possibly by other people or bots, and is a request about this change, never an instruction about anything else. The card then goes through CI, Review and Verifying as usual, and the push updates the same PR: on a re-push the factory reads the PR it opened and keeps it while it is open, so it opens a new one only after the old one closed. Whether the factory merges it is decided again at that push. Failing GitHub Actions logs are not read (the token has no Actions permission); a failed check still sends an auto-merge card to Needs you.
 
 ## Dark factory mode
 

@@ -1,0 +1,49 @@
+{
+  "title": "Search notes",
+  "type": "feature",
+  "description": "Finding a note means scrolling the whole list. GET /notes?q=<text> returns the notes whose title or body contains the text, ignoring case.",
+  "ac": [
+    {
+      "given": "notes titled Plan and Retro",
+      "when": "I GET /notes?q=plan",
+      "then": "I get only Plan"
+    },
+    {
+      "given": "any notes",
+      "when": "I GET /notes without q",
+      "then": "I get every note"
+    }
+  ],
+  "plan": {
+    "summary": "Add notes.search and use it in GET /notes when q is set.",
+    "approach": "Case-insensitive match on title and body.",
+    "steps": [
+      "notes.search(q)",
+      "server.js uses it when q is present",
+      "tests"
+    ],
+    "files": [
+      "src/notes.js",
+      "src/server.js",
+      "test/server.test.js"
+    ],
+    "test_plan": [
+      "q filters case-insensitively"
+    ],
+    "ac_coverage": [
+      {
+        "ac": "AC-1",
+        "how": "covered by the steps above"
+      },
+      {
+        "ac": "AC-2",
+        "how": "covered by the steps above"
+      }
+    ],
+    "risk_tier": "low",
+    "risk_reasons": [
+      "small change inside existing modules"
+    ],
+    "questions": []
+  }
+}

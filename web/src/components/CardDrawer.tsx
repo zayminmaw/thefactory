@@ -18,7 +18,7 @@ import { CardPRLink } from "./GitHub";
 import { Markdown } from "./Markdown";
 import { RunLog } from "./RunLog";
 import { useToast } from "./Toast";
-import { Badge, Button, buttonClass, Callout, cx, ErrorNote, Facts, IconButton, Loading, Menu, MenuItem, SectionLabel, Tabs, type Tone } from "./ui";
+import { Badge, Button, buttonClass, Callout, Chevron, cx, ErrorNote, Facts, IconButton, Loading, Menu, MenuItem, SectionLabel, Tabs, type Tone } from "./ui";
 
 const TABS = [
   { id: "overview", label: "Overview" },
@@ -104,12 +104,6 @@ export function CardDrawer({ cardId, allCards, onClose }: { cardId: number; allC
 }
 
 /** Where the card is in the pipeline. */
-function tokenTitle(r: Run): string | undefined {
-  if (!r.peak_context_tokens) return undefined;
-  const n = (v: number) => v.toLocaleString();
-  return `Prompt: ${n(r.input_tokens)} new, ${n(r.cache_write_tokens)} cache write, ${n(r.cache_read_tokens)} cache read. Output: ${n(r.output_tokens)}. Largest prompt: ${n(r.peak_context_tokens)}`;
-}
-
 function Stepper({ card }: { card: Card }) {
   const at = card.column === "needs_you" ? (card.return_column as Column) : card.column;
   const idx = STAGES.indexOf(at);
@@ -284,9 +278,10 @@ function RunsTab({ card }: { card: Card }) {
   const runs = useRuns(card.id);
   const qc = useQueryClient();
   const sorted = [...(runs.data ?? [])].sort((a, b) => b.id - a.id);
-  const [picked, setPicked] = useState<number | undefined>();
-  const current = sorted.find((r) => r.id === picked) ?? sorted[0];
-  const events = useRunEvents(current?.id);
+  // undefined: the default (a running session, else the newest); null: all closed.
+  const [picked, setPicked] = useState<number | null | undefined>();
+  const fallback = sorted.find((r) => r.status === "running") ?? sorted[0];
+  const openId = picked === undefined ? fallback?.id : picked;
 
   const newest = sorted[0];
   useEffect(() => {
@@ -301,76 +296,94 @@ function RunsTab({ card }: { card: Card }) {
       {!sorted.length ? (
         <p className="text-[13px] text-ink-faint">No runs yet. Runs start when the card reaches Ready.</p>
       ) : (
-        <>
-          <div className="overflow-hidden rounded-lg border border-line">
-            <table className="w-full text-[13px]">
-              <thead className="bg-canvas text-left text-xs text-ink-muted">
-                <tr>
-                  <th className="px-3 py-2 font-medium">Role</th>
-                  <th className="px-3 py-2 font-medium">Backend</th>
-                  <th className="px-3 py-2 font-medium">Status</th>
-                  <th className="px-3 py-2 font-medium">Started</th>
-                  <th className="px-3 py-2 text-right font-medium">Turns</th>
-                  <th className="px-3 py-2 text-right font-medium" title="Prompt tokens summed over turns, and the largest single prompt">
-                    Tokens
-                  </th>
-                  <th className="px-3 py-2 text-right font-medium">Cost</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {sorted.map((r) => (
-                  <tr
-                    key={r.id}
-                    onClick={() => setPicked(r.id)}
-                    className={cx("cursor-pointer transition-colors", r.id === current?.id ? "bg-accent-soft" : "hover:bg-subtle")}
-                  >
-                    <td className="px-3 py-2 font-medium">
-                      {humanize(r.role)}
-                      {r.attempt > 1 && <span className="font-normal text-ink-faint"> #{r.attempt}</span>}
-                    </td>
-                    <td className="px-3 py-2">
-                      <span className="flex items-center gap-1.5">
-                        <BackendMark name={r.backend} />
-                        <span className="truncate text-xs text-ink-faint">{r.model}</span>
-                      </span>
-                    </td>
-                    <td className="px-3 py-2">
-                      <RunStatus run={r} />
-                    </td>
-                    <td className="px-3 py-2 text-ink-muted" title={dateTime(r.started_at)}>
-                      {timeAgo(r.started_at)} · {duration(r.started_at, r.ended_at)}
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums">{r.num_turns || ""}</td>
-                    <td className="px-3 py-2 text-right tabular-nums" title={tokenTitle(r)}>
-                      {formatTokens(r.input_tokens + r.cache_write_tokens + r.cache_read_tokens)}
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums">{formatCost(r.cost_estimate_usd)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {current && (
-            <section className="flex flex-col gap-3">
-              <div className="flex items-center gap-2">
-                <h4 className="flex-1 text-sm font-semibold">
-                  {humanize(current.role)} on {current.backend} <span className="font-normal text-ink-faint">· run {current.id}</span>
-                </h4>
-                {current.status === "running" && <CancelRun runId={current.id} />}
-              </div>
-              {current.error && <ErrorNote error={current.error} />}
-              {events.isPending ? (
-                <Loading what="events" />
-              ) : events.error ? (
-                <ErrorNote error={events.error} />
-              ) : (
-                <RunLog events={events.data} live={current.status === "running"} />
-              )}
-            </section>
-          )}
-        </>
+        <section className="flex flex-col gap-2" aria-label="Agent sessions">
+          <SectionLabel>
+            Agent sessions <span className="font-normal normal-case tracking-normal text-ink-faint">· {sorted.length}, newest first</span>
+          </SectionLabel>
+          <ol className="flex flex-col gap-2">
+            {sorted.map((r) => (
+              <SessionRow key={r.id} run={r} open={r.id === openId} onToggle={() => setPicked(r.id === openId ? null : r.id)} />
+            ))}
+          </ol>
+        </section>
       )}
       <History cardId={card.id} />
+    </div>
+  );
+}
+
+/** One agent session: a two-line summary that opens to its token use and log. */
+function SessionRow({ run: r, open, onToggle }: { run: Run; open: boolean; onToggle: () => void }) {
+  const tokens = r.input_tokens + r.cache_write_tokens + r.cache_read_tokens;
+  const meta = [
+    timeAgo(r.started_at),
+    duration(r.started_at, r.ended_at),
+    r.num_turns ? `${r.num_turns} turn${r.num_turns === 1 ? "" : "s"}` : "",
+    tokens ? `${formatTokens(tokens)} tokens` : "",
+    formatCost(r.cost_estimate_usd),
+  ].filter(Boolean);
+  return (
+    <li className={cx("rounded-lg border bg-surface transition-colors", open ? "border-accent-line shadow-card" : "border-line")}>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className={cx("flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-left", !open && "hover:bg-subtle")}
+      >
+        <Chevron open={open} className="shrink-0 text-ink-faint" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="text-[13px] font-medium text-ink">
+              {humanize(r.role)}
+              {r.attempt > 1 && <span className="font-normal text-ink-faint"> #{r.attempt}</span>}
+            </span>
+            <BackendMark name={r.backend} />
+            {r.model && <span className="truncate text-xs text-ink-faint">{r.model}</span>}
+          </div>
+          <div className="mt-0.5 text-xs text-ink-faint tabular-nums" title={dateTime(r.started_at)}>
+            {meta.join(" · ")}
+          </div>
+        </div>
+        <RunStatus run={r} />
+      </button>
+      {open && <SessionDetail run={r} />}
+    </li>
+  );
+}
+
+function SessionDetail({ run }: { run: Run }) {
+  const events = useRunEvents(run.id);
+  const tokenFacts: [string, string][] = run.peak_context_tokens
+    ? [
+        ["New prompt", run.input_tokens.toLocaleString()],
+        ["Cache write", run.cache_write_tokens.toLocaleString()],
+        ["Cache read", run.cache_read_tokens.toLocaleString()],
+        ["Output", run.output_tokens.toLocaleString()],
+        ["Largest prompt", run.peak_context_tokens.toLocaleString()],
+      ]
+    : [];
+  return (
+    <div className="flex flex-col gap-3 border-t border-line px-3 pt-3 pb-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-muted">
+        <span>
+          Run {run.id} · started {dateTime(run.started_at)}
+        </span>
+        {tokenFacts.map(([k, v]) => (
+          <span key={k}>
+            {k} <span className="font-medium text-ink tabular-nums">{v}</span>
+          </span>
+        ))}
+        <span className="flex-1" />
+        {run.status === "running" && <CancelRun runId={run.id} />}
+      </div>
+      {run.error && <ErrorNote error={run.error} />}
+      {events.isPending ? (
+        <Loading what="events" />
+      ) : events.error ? (
+        <ErrorNote error={events.error} />
+      ) : (
+        <RunLog events={events.data} live={run.status === "running"} />
+      )}
     </div>
   );
 }
@@ -445,7 +458,7 @@ function History({ cardId }: { cardId: number }) {
   );
 }
 
-type Action = "cancel" | "retry" | "unlock" | "merged" | "delete";
+type Action = "cancel" | "retry" | "unlock" | "merged" | "rebase" | "delete";
 
 function CardMenu({ card, onEdit, onDeleted }: { card: Card; onEdit: () => void; onDeleted: () => void }) {
   const qc = useQueryClient();
@@ -455,13 +468,14 @@ function CardMenu({ card, onEdit, onDeleted }: { card: Card; onEdit: () => void;
   const act = useMutation({
     mutationFn: async (what: Action) => {
       if (what === "merged") return unwrap(api.POST("/api/cards/{id}/merged", p));
+      if (what === "rebase") return unwrap(api.POST("/api/cards/{id}/rebase", p));
       if (what === "cancel") return unwrap(api.POST("/api/cards/{id}/cancel", p));
       if (what === "retry") return unwrap(api.POST("/api/cards/{id}/retry", p));
       if (what === "unlock") return unwrap(api.POST("/api/cards/{id}/unlock-tests", p));
       return unwrap(api.DELETE("/api/cards/{id}", p));
     },
     onSuccess: (_d, what) => {
-      toast({ cancel: "Run cancelled", retry: "Retry started", unlock: "Tests unlocked", merged: `${card.key} marked merged. Cards waiting on it start shortly.`, delete: "Card deleted" }[what], "ok");
+      toast({ cancel: "Run cancelled", retry: "Retry started", unlock: "Tests unlocked", merged: `${card.key} marked merged. Cards waiting on it start shortly.`, rebase: `Rebasing ${card.key}; the card's thread says how it went.`, delete: "Card deleted" }[what], "ok");
       if (what !== "delete") {
         qc.invalidateQueries({ queryKey: qk.cardEvents(card.id) });
         return;
@@ -498,6 +512,11 @@ function CardMenu({ card, onEdit, onDeleted }: { card: Card; onEdit: () => void;
             <MenuItem hint="Let the Implementer change the Test Author's contract tests." onClick={() => run("unlock")}>
               Unlock tests
             </MenuItem>
+            {awaitsMerge(card) && (
+              <MenuItem hint="Rebase onto the latest default branch, run CI and push again. Conflicts or failing CI send the card back to Verifying." onClick={() => run("rebase")}>
+                Rebase onto default branch
+              </MenuItem>
+            )}
             {awaitsMerge(card) && (
               <MenuItem
                 hint="For a merge the check cannot see, or a pull request you closed because the work is no longer needed."

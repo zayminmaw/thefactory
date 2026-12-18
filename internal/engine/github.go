@@ -284,6 +284,7 @@ func upperFirst(s string) string {
 // and the link to open it by hand. The caller holds the card lock and saves
 // the card.
 func (e *Engine) openPR(ctx context.Context, c *store.Card, p *store.Project, pushed string) {
+	prev := c.PRNumber
 	c.PRNumber, c.PRURL, c.AutoMerge, c.MergeWaitSince = 0, "", false, 0
 	st, err := e.Pusher.TokenStatus(ctx)
 	if err != nil || !st.Set {
@@ -294,15 +295,29 @@ func (e *Engine) openPR(ctx context.Context, c *store.Card, p *store.Project, pu
 		e.note(ctx, c.ID, "system", "note", msg)
 		return
 	}
-	pr, err := e.Pusher.OpenPR(ctx, e.wsProject(p).Upstream, c.Branch, p.DefaultBranch, prTitle(c), e.prBody(ctx, c))
+	up := e.wsProject(p).Upstream
+	verb := "Opened"
+	var pr gitd.PR
+	if prev > 0 {
+		// A re-push after a rebase or rework: the open PR follows the branch.
+		if pr, err = e.Pusher.GetPR(ctx, up, prev, false); err == nil && pr.State == "open" {
+			verb = "Updated"
+		}
+	}
+	if verb == "Opened" {
+		pr, err = e.Pusher.OpenPR(ctx, up, c.Branch, p.DefaultBranch, prTitle(c), e.prBody(ctx, c))
+	}
 	if err != nil {
 		e.note(ctx, c.ID, "system", "note", pushed+"\nCould not open the pull request: "+err.Error()+". Open it with the button on the card.")
 		return
 	}
 	c.PRNumber, c.PRURL = pr.Number, pr.URL
+	if c.FeedbackSeenAt == "" {
+		c.FeedbackSeenAt = feedbackStart()
+	}
 	why := autoMergeReason(p, c)
 	c.AutoMerge = why != ""
-	msg := fmt.Sprintf("%s\nOpened pull request #%d: %s", pushed, pr.Number, pr.URL)
+	msg := fmt.Sprintf("%s\n%s pull request #%d: %s", pushed, verb, pr.Number, pr.URL)
 	if c.AutoMerge {
 		msg += fmt.Sprintf("\nThe factory merges it when GitHub's checks pass (%s).", why)
 	} else {
@@ -338,6 +353,7 @@ func (e *Engine) watchMerges(ctx context.Context) {
 		return
 	}
 	projects := map[int64]*store.Project{}
+	synced := map[int64]error{} // one fetch per project per pass, when a PR is about to merge
 	for _, c := range cards {
 		pctx, done, ok := e.beginProjectWork(c.ProjectID)
 		if !ok {
@@ -350,7 +366,7 @@ func (e *Engine) watchMerges(ctx context.Context) {
 			}
 		}
 		if err == nil {
-			err = e.watchMerge(pctx, p, c)
+			err = e.watchMerge(pctx, p, c, synced)
 		}
 		done()
 		if err != nil && ctx.Err() == nil {
@@ -362,9 +378,22 @@ func (e *Engine) watchMerges(ctx context.Context) {
 // watchMerge decides, for one auto-merge card, to wait, merge or ask. It
 // reads GitHub before taking the card lock, then checks the card has not
 // changed meanwhile.
-func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.Card) error {
+func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.Card, synced map[int64]error) error {
 	up := e.wsProject(p).Upstream
+	if e.isRefreshing(seen.ID) {
+		return nil
+	}
 	pr, prErr := e.Pusher.GetPR(ctx, up, seen.PRNumber, true)
+	var syncErr error
+	if prErr == nil && pr.State == "open" && pr.MergeableState == "clean" {
+		// About to merge: fetch (once per project per pass), so the
+		// base-moved check below sees the default branch as it is now.
+		var done bool
+		if syncErr, done = synced[p.ID]; !done {
+			_, syncErr = e.sync(ctx, p)
+			synced[p.ID] = syncErr
+		}
+	}
 	unlock := e.lockCard(seen.ID)
 	defer unlock()
 	c, err := e.Store.GetCard(ctx, seen.ID)
@@ -373,6 +402,9 @@ func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.C
 	}
 	if c.Column != board.Done || c.Merged || !c.AutoMerge || c.PRNumber != seen.PRNumber || c.PushedSHA != seen.PushedSHA {
 		return nil
+	}
+	if syncErr != nil {
+		return e.mergeWait(ctx, c, "could not fetch the default branch: "+syncErr.Error())
 	}
 	if prErr != nil {
 		if gitd.IsPermanent(prErr) {
@@ -400,14 +432,19 @@ func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.C
 	case pr.Mergeable == nil || pr.MergeableState == "unknown" || pr.MergeableState == "":
 		return e.mergeWait(ctx, c, "GitHub is still working out whether it can merge")
 	case pr.MergeableState == "dirty":
-		return e.mergeBlocked(ctx, c, "the branch conflicts with "+p.DefaultBranch)
+		return e.autoRefresh(ctx, c, "the branch conflicts with "+p.DefaultBranch)
 	case pr.MergeableState == "behind":
-		return e.mergeBlocked(ctx, c, "branch protection needs the branch up to date with "+p.DefaultBranch)
+		return e.autoRefresh(ctx, c, "branch protection needs the branch up to date with "+p.DefaultBranch)
 	case pr.MergeableState == "blocked":
 		return e.mergeBlocked(ctx, c, "branch protection blocks the merge (a required review or check)")
 	case pr.MergeableState == "unstable" && pr.CheckRunsHidden:
 		// GitHub's merge state is the only view of the check runs then.
 		return e.mergeWait(ctx, c, "GitHub reports a check failing or still running (the token cannot read check runs, so their names are not known)")
+	}
+	// Never merge a change tested only against an older default branch:
+	// rebase and test it again first (docs/github.md › Keeping the branch current).
+	if e.baseMoved(ctx, p, c) {
+		return e.autoRefresh(ctx, c, p.DefaultBranch+" moved since the push")
 	}
 	method := e.projectConfig(p, e.WS.RepoPath(p.Name)).Merge.Method
 	merged, err := e.Pusher.MergePR(ctx, up, pr.Number, c.PushedSHA, method, fmt.Sprintf("%s (#%d)", prTitle(c), pr.Number))
@@ -417,6 +454,7 @@ func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.C
 	if !merged.Merged {
 		return e.mergeWait(ctx, c, "GitHub accepted the merge but has not finished it")
 	}
+	delete(synced, p.ID) // the default branch just moved: the next card in this pass fetches again
 	e.note(ctx, c.ID, "system", "note", fmt.Sprintf("Merged pull request #%d (%s, %s).", pr.Number, method, cmp.Or(autoMergeReason(p, c), "auto-merge")))
 	return e.setMerged(ctx, c)
 }

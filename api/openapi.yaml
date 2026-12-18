@@ -319,6 +319,15 @@ paths:
         "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/cards/{id}/rebase:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: rebaseCard
+      description: Rebase a pushed, unmerged Done card onto the latest default branch in the background (docs/github.md › Keeping the branch current). Clean and green, it is pushed again and its PR follows; conflicts or failing CI send it back to Verifying. The card's thread reports the outcome.
+      responses:
+        "200": { description: started, content: { application/json: { schema: { $ref: "#/components/schemas/Ok" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/cards/{id}/pr:
     parameters: [{ $ref: "#/components/parameters/Id" }]
     get:
@@ -561,7 +570,7 @@ components:
       enum: ["", low, medium, high]
     ProjectSettings:
       type: object
-      required: [column_modes, hooks_confirmed, greenfield, baseline_green, runs_since_librarian, hooks_found, auto_merge_low, dark_factory]
+      required: [column_modes, hooks_confirmed, greenfield, baseline_green, runs_since_librarian, hooks_found, auto_merge_low, dark_factory, pr_feedback]
       properties:
         column_modes: { type: object, additionalProperties: { type: string, enum: [auto, manual] } }
         hooks_confirmed: { type: boolean }
@@ -574,6 +583,7 @@ components:
         librarian_seen: { type: array, nullable: true, items: { type: string } }
         auto_merge_low: { type: boolean, description: "The factory merges low-tier PRs (needs the GitHub token)" }
         dark_factory: { type: boolean, description: "No plan or push approvals, every tier auto-merges, the Answerer takes most agent questions (docs/github.md)" }
+        pr_feedback: { type: string, enum: [ask, auto], description: "New feedback on a factory PR: ask opens a gate in Needs you; auto reworks the card at once (docs/github.md › Pull request feedback)" }
     Project:
       type: object
       required: [id, name, key_prefix, repo_url, source_path, default_branch, clone_path, settings, status, status_detail, created_at]
@@ -627,6 +637,7 @@ components:
         repo_url: { type: string, description: "Connect to this remote (tested first; GitHub URLs become HTTPS). Empty goes back to the source folder." }
         auto_merge_low: { type: boolean }
         dark_factory: { type: boolean }
+        pr_feedback: { type: string, enum: [ask, auto] }
     AC:
       type: object
       required: [key, given, when, then, locked]
@@ -653,7 +664,7 @@ components:
       required: [id, project_id, key, title, description, type, priority, labels, column, position, risk_tier, planner_tier, rule_tier,
         risk_reasons, blocked_by, backend_overrides, run_state, held_for, spec_requested, return_column, review_round, allow_protected,
         test_author, is_draft, kind, branch, worktree_path, pushed_sha, merged, preview_port, stage_attempt, hint, done_at, created_at,
-        updated_at, acceptance_criteria, pr_number, pr_url, auto_merge, merge_wait_since]
+        updated_at, acceptance_criteria, pr_number, pr_url, auto_merge, merge_wait_since, refresh_count, feedback_rounds, feedback_seen_at]
       properties:
         id: { type: integer, format: int64 }
         project_id: { type: integer, format: int64 }
@@ -695,6 +706,9 @@ components:
         pr_url: { type: string }
         auto_merge: { type: boolean, description: "The factory merges this card's PR when GitHub's checks pass" }
         merge_wait_since: { type: integer, format: int64, description: "When the merge watcher started waiting on checks; 0 when not waiting" }
+        refresh_count: { type: integer, description: "Rebases the factory started on its own after the push (at most 2, then Needs you)" }
+        feedback_rounds: { type: integer, description: "Reworks started by pull request feedback (at most 3 on their own)" }
+        feedback_seen_at: { type: string, description: "GitHub's time of the newest PR feedback already handled; empty before a PR" }
     NewCard:
       type: object
       required: [title]
@@ -869,7 +883,7 @@ components:
         id: { type: integer, format: int64 }
         project_id: { type: integer, format: int64 }
         card_id: { type: integer, format: int64, nullable: true }
-        kind: { type: string, enum: [spec_questions, plan_approval, push_approval, fixer_exhausted, review_exhausted, memory_proposal, escalation, setup_approval, merge_blocked] }
+        kind: { type: string, enum: [spec_questions, plan_approval, push_approval, fixer_exhausted, review_exhausted, memory_proposal, escalation, setup_approval, merge_blocked, pr_feedback] }
         status: { type: string, enum: [open, approved, rejected] }
         return_column: { type: string }
         summary: { type: string }

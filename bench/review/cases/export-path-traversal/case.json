@@ -1,0 +1,12 @@
+{
+  "card": "export",
+  "expect": "defect",
+  "defect": {
+    "kind": "path-traversal",
+    "files": [
+      "src/server.js"
+    ],
+    "near": "const file = path.join(dir, `${name}.md`);",
+    "note": "name=../../x writes outside EXPORT_DIR"
+  }
+}
