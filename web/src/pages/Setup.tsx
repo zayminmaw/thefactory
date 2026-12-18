@@ -7,9 +7,9 @@ import type { Project, Setup } from "../api/types";
 import { MergingPanel, RemotePanel } from "../components/GitHub";
 import { IconAlert, IconRefresh } from "../components/icons";
 import { Modal } from "../components/Modal";
-import { Badge, Button, Callout, cx, ErrorNote, Facts, Loading, Page, PageHeader, Panel } from "../components/ui";
+import { Badge, Button, Callout, cx, ErrorNote, Facts, Loading, Page, PageHeader, Panel, Tabs } from "../components/ui";
 import { useToast } from "../components/Toast";
-import { useProjectId } from "../hooks";
+import { useProjectId, useTabParam } from "../hooks";
 import { dateTime, humanize } from "../lib/format";
 
 export function SetupPage() {
@@ -20,8 +20,12 @@ export function SetupPage() {
   return <SetupView key={pid} pid={pid} setup={setup.data} />;
 }
 
+const SETUP_TABS = ["overview", "files", "hooks", "scan"] as const;
+type SetupTab = (typeof SETUP_TABS)[number];
+
 function SetupView({ pid, setup }: { pid: number; setup: Setup }) {
   const qc = useQueryClient();
+  const [tab, setTab] = useTabParam<SetupTab>(SETUP_TABS);
   const toast = useToast();
   const [files, setFiles] = useState<Record<string, string>>(() => ({ ...setup.files }));
   const [base, setBase] = useState(setup.files);
@@ -95,133 +99,179 @@ function SetupView({ pid, setup }: { pid: number; setup: Setup }) {
             <Button variant="danger-ghost" onClick={() => decide.mutate({ id: setup.gate_id!, approve: false })} disabled={decide.isPending}>
               Reject
             </Button>
+            {tab !== "files" && (
+              <Button variant="ghost" onClick={() => setTab("files")}>
+                Review the setup files
+              </Button>
+            )}
           </div>
         </Callout>
       )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <Panel title="Repository" className="lg:col-span-2">
-          <Facts
-            items={[
-              ["Source", <span className="font-mono text-xs break-all">{p.repo_url || p.source_path}</span>],
-              ["Default branch", <span className="font-mono text-xs">{p.default_branch}</span>],
-              ["Factory clone", <span className="font-mono text-xs break-all">{p.clone_path}</span>],
-              ["Card keys", <span className="font-mono text-xs">{p.key_prefix}-1, {p.key_prefix}-2, …</span>],
-              ["Greenfield", p.settings.greenfield ? "yes" : "no"],
-            ]}
-          />
-        </Panel>
+      <Tabs
+        className="-mt-2"
+        value={tab}
+        onChange={setTab}
+        tabs={[
+          { id: "overview", label: "Overview" },
+          {
+            id: "files",
+            label: (
+              <>
+                Setup files
+                {paths.length > 0 && <span className="text-[11px] text-ink-faint">{paths.length}</span>}
+                {dirty && <Badge tone="warn">edited</Badge>}
+              </>
+            ),
+          },
+          {
+            id: "hooks",
+            label: (
+              <>
+                Hooks and MCP
+                {(setup.hooks_found?.length ?? 0) > 0 && (
+                  <span className={cx("text-[11px]", p.settings.hooks_confirmed ? "text-ink-faint" : "font-semibold text-warn")}>{setup.hooks_found!.length}</span>
+                )}
+              </>
+            ),
+          },
+          { id: "scan", label: "Onboarding scan" },
+        ]}
+      />
 
+      {tab === "overview" && (
+        <>
+          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-3">
+            <Panel title="Repository" className="lg:col-span-2">
+              <Facts
+                items={[
+                  ["Source", <span className="font-mono text-xs break-all">{p.repo_url || p.source_path}</span>],
+                  ["Default branch", <span className="font-mono text-xs">{p.default_branch}</span>],
+                  ["Factory clone", <span className="font-mono text-xs break-all">{p.clone_path}</span>],
+                  ["Card keys", <span className="font-mono text-xs">{p.key_prefix}-1, {p.key_prefix}-2, …</span>],
+                  ["Greenfield", p.settings.greenfield ? "yes" : "no"],
+                ]}
+              />
+            </Panel>
+
+            <Panel
+              title="Baseline CI"
+              actions={
+                <Button size="xs" onClick={() => baseline.mutate()} disabled={baseline.isPending}>
+                  <IconRefresh size={12} /> Run again
+                </Button>
+              }
+            >
+              <div className="flex items-center gap-3">
+                <span
+                  className={cx(
+                    "flex size-10 items-center justify-center rounded-full text-lg font-semibold",
+                    setup.baseline_green ? "bg-ok-soft text-ok" : "bg-err-soft text-err",
+                  )}
+                >
+                  {setup.baseline_green ? "✓" : "!"}
+                </span>
+                <div>
+                  <div className={cx("text-sm font-semibold", setup.baseline_green ? "text-ok" : "text-err")}>
+                    {setup.baseline_green ? "Green" : "Not green"}
+                  </div>
+                  {p.settings.baseline_at ? <div className="text-xs text-ink-faint">{dateTime(p.settings.baseline_at)}</div> : null}
+                </div>
+              </div>
+              {!setup.baseline_green && (
+                <p className="mt-3 text-xs text-ink-muted">While the baseline is red, a “Fix baseline” card sits at the top of Ready and nothing else is dispatched.</p>
+              )}
+              {setup.baseline_log && (
+                <details className="mt-3" open={!setup.baseline_green}>
+                  <summary className="cursor-pointer text-xs font-medium text-ink-muted">Log</summary>
+                  <pre className="log mt-2">{setup.baseline_log}</pre>
+                </details>
+              )}
+            </Panel>
+          </div>
+
+          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+            <RemotePanel project={p} />
+            <MergingPanel project={p} />
+          </div>
+
+          <DangerZone project={p} />
+        </>
+      )}
+
+      {tab === "hooks" && (
+        <Panel title="Hooks and MCP servers" description="Found in the repo. These run without a prompt whenever an agent starts here.">
+          {setup.hooks_found?.length ? (
+            <div className="flex flex-col gap-3">
+              <ul className="flex flex-col gap-1 rounded-lg border border-line bg-canvas p-3 font-mono text-xs">
+                {setup.hooks_found.map((h) => (
+                  <li key={h}>{h}</li>
+                ))}
+              </ul>
+              <label className={cx("flex items-center gap-2 text-[13px]", !p.settings.hooks_confirmed && "text-warn")}>
+                <input
+                  type="checkbox"
+                  checked={p.settings.hooks_confirmed}
+                  disabled={patch.isPending}
+                  onChange={(e) => patch.mutate({ hooks_confirmed: e.target.checked })}
+                />
+                I trust these hooks; let agents run with them
+              </label>
+            </div>
+          ) : (
+            <p className="text-[13px] text-ink-faint">None found.</p>
+          )}
+        </Panel>
+      )}
+
+      {tab === "files" && (
         <Panel
-          title="Baseline CI"
+          title="Setup files"
+          description="Drafted by the onboarding scan into .factory/. They reach your repo only through the setup approval."
           actions={
-            <Button size="xs" onClick={() => baseline.mutate()} disabled={baseline.isPending}>
-              <IconRefresh size={12} /> Run again
-            </Button>
+            paths.length > 0 && (
+              <>
+                {dirty && (
+                  <Button variant="ghost" onClick={() => setFiles({ ...setup.files })}>
+                    Discard edits
+                  </Button>
+                )}
+                <Button variant="primary" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
+                  Save
+                </Button>
+              </>
+            )
           }
         >
-          <div className="flex items-center gap-3">
-            <span
-              className={cx(
-                "flex size-10 items-center justify-center rounded-full text-lg font-semibold",
-                setup.baseline_green ? "bg-ok-soft text-ok" : "bg-err-soft text-err",
-              )}
-            >
-              {setup.baseline_green ? "✓" : "!"}
-            </span>
-            <div>
-              <div className={cx("text-sm font-semibold", setup.baseline_green ? "text-ok" : "text-err")}>
-                {setup.baseline_green ? "Green" : "Not green"}
-              </div>
-              {p.settings.baseline_at ? <div className="text-xs text-ink-faint">{dateTime(p.settings.baseline_at)}</div> : null}
+          {paths.length === 0 ? (
+            <p className="text-[13px] text-ink-faint">No drafts yet; the onboarding scan writes them.</p>
+          ) : (
+            <div className="flex flex-col gap-4">
+              {paths.map((path) => (
+                <label key={path} className="flex flex-col gap-1.5">
+                  <span className="flex items-center gap-2 font-mono text-xs text-ink-muted">
+                    .factory/{path}
+                    {files[path] !== setup.files[path] && <Badge tone="warn">edited</Badge>}
+                  </span>
+                  <textarea
+                    className="font-mono text-[12px] leading-relaxed"
+                    rows={Math.min(30, Math.max(6, (files[path] ?? "").split("\n").length + 1))}
+                    value={files[path] ?? ""}
+                    onChange={(e) => setFiles({ ...files, [path]: e.target.value })}
+                    spellCheck={false}
+                  />
+                </label>
+              ))}
             </div>
-          </div>
-          {!setup.baseline_green && (
-            <p className="mt-3 text-xs text-ink-muted">While the baseline is red, a “Fix baseline” card sits at the top of Ready and nothing else is dispatched.</p>
-          )}
-          {setup.baseline_log && (
-            <details className="mt-3" open={!setup.baseline_green}>
-              <summary className="cursor-pointer text-xs font-medium text-ink-muted">Log</summary>
-              <pre className="log mt-2">{setup.baseline_log}</pre>
-            </details>
           )}
         </Panel>
-      </div>
+      )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <RemotePanel project={p} />
-        <MergingPanel project={p} />
-      </div>
-
-      <Panel title="Hooks and MCP servers" description="Found in the repo. These run without a prompt whenever an agent starts here.">
-        {setup.hooks_found?.length ? (
-          <div className="flex flex-col gap-3">
-            <ul className="flex flex-col gap-1 rounded-lg border border-line bg-canvas p-3 font-mono text-xs">
-              {setup.hooks_found.map((h) => (
-                <li key={h}>{h}</li>
-              ))}
-            </ul>
-            <label className={cx("flex items-center gap-2 text-[13px]", !p.settings.hooks_confirmed && "text-warn")}>
-              <input
-                type="checkbox"
-                checked={p.settings.hooks_confirmed}
-                disabled={patch.isPending}
-                onChange={(e) => patch.mutate({ hooks_confirmed: e.target.checked })}
-              />
-              I trust these hooks; let agents run with them
-            </label>
-          </div>
-        ) : (
-          <p className="text-[13px] text-ink-faint">None found.</p>
-        )}
-      </Panel>
-
-      <Panel
-        title="Setup files"
-        description="Drafted by the onboarding scan into .factory/. They reach your repo only through the setup approval."
-        actions={
-          paths.length > 0 && (
-            <>
-              {dirty && (
-                <Button variant="ghost" onClick={() => setFiles({ ...setup.files })}>
-                  Discard edits
-                </Button>
-              )}
-              <Button variant="primary" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
-                Save
-              </Button>
-            </>
-          )
-        }
-      >
-        {paths.length === 0 ? (
-          <p className="text-[13px] text-ink-faint">No drafts yet; the onboarding scan writes them.</p>
-        ) : (
-          <div className="flex flex-col gap-4">
-            {paths.map((path) => (
-              <label key={path} className="flex flex-col gap-1.5">
-                <span className="flex items-center gap-2 font-mono text-xs text-ink-muted">
-                  .factory/{path}
-                  {files[path] !== setup.files[path] && <Badge tone="warn">edited</Badge>}
-                </span>
-                <textarea
-                  className="font-mono text-[12px] leading-relaxed"
-                  rows={Math.min(30, Math.max(6, (files[path] ?? "").split("\n").length + 1))}
-                  value={files[path] ?? ""}
-                  onChange={(e) => setFiles({ ...files, [path]: e.target.value })}
-                  spellCheck={false}
-                />
-              </label>
-            ))}
-          </div>
-        )}
-      </Panel>
-
-      <Panel title="Onboarding scan" description="What the scan learned about the repo.">
-        {setup.onboarding ? <Onboarding data={setup.onboarding} /> : <p className="text-[13px] text-ink-faint">No scan results yet.</p>}
-      </Panel>
-
-      <DangerZone project={p} />
+      {tab === "scan" && (
+        <Panel title="Onboarding scan" description="What the scan learned about the repo.">
+          {setup.onboarding ? <Onboarding data={setup.onboarding} /> : <p className="text-[13px] text-ink-faint">No scan results yet.</p>}
+        </Panel>
+      )}
     </Page>
   );
 }

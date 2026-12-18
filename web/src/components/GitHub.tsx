@@ -18,10 +18,12 @@ export function GitHubTokenPanel() {
   const toast = useToast();
   const status = useGitHubToken();
   const [token, setToken] = useState("");
+  const [replacing, setReplacing] = useState(false);
   const save = useMutation({
     mutationFn: () => unwrap(api.PUT("/api/github/token", { body: { token } })),
     onSuccess: (st) => {
       setToken("");
+      setReplacing(false);
       qc.setQueryData(qk.githubToken, st);
       qc.invalidateQueries({ queryKey: qk.remoteAll });
       toast(`GitHub token saved for ${st.login}`, "ok");
@@ -36,6 +38,8 @@ export function GitHubTokenPanel() {
     },
   });
   const st = status.data;
+  // A working token folds the how-to and the form behind "Replace token".
+  const showForm = !st?.set || !!st.error || replacing;
   return (
     <Panel
       title="GitHub"
@@ -61,6 +65,11 @@ export function GitHubTokenPanel() {
                 {st.expires ? <span className="text-ink-muted"> · expires {st.expires}</span> : <span className="text-ink-muted"> · no expiry</span>}
               </span>
               <span className="flex-1" />
+              {!showForm && (
+                <Button size="xs" variant="ghost" onClick={() => setReplacing(true)}>
+                  Replace token
+                </Button>
+              )}
               <Button
                 size="xs"
                 variant="danger-ghost"
@@ -72,41 +81,57 @@ export function GitHubTokenPanel() {
             </div>
           )}
           {st?.error && <ErrorText error={st.error} />}
-          <ol className="list-decimal space-y-1 pl-5 text-[13px] text-ink-muted">
-            <li>
-              <a className="text-accent underline" href={TOKEN_URL} target="_blank" rel="noreferrer">
-                Create a fine-grained token
-              </a>{" "}
-              with access to only the repositories the factory works on.
-            </li>
-            <li>
-              Repository permissions: <b>Contents</b> read and write, <b>Pull requests</b> read and write, <b>Commit statuses</b> read. GitHub adds{" "}
-              <b>Metadata</b> read itself.
-            </li>
-            <li>Paste it here and save.</li>
-          </ol>
-          <form
-            className="flex items-end gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (token.trim()) save.mutate();
-            }}
-          >
-            <Field label={st?.set ? "Replace token" : "Token"} className="flex-1">
-              <input
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="github_pat_…"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-              />
-            </Field>
-            <Button type="submit" variant="primary" size="md" disabled={!token.trim() || save.isPending}>
-              {save.isPending ? "Checking…" : "Save"}
-            </Button>
-          </form>
-          {save.error && <ErrorText error={save.error} />}
+          {showForm && (
+            <>
+              <ol className="list-decimal space-y-1 pl-5 text-[13px] text-ink-muted">
+                <li>
+                  <a className="text-accent underline" href={TOKEN_URL} target="_blank" rel="noreferrer">
+                    Create a fine-grained token
+                  </a>{" "}
+                  with access to only the repositories the factory works on.
+                </li>
+                <li>
+                  Repository permissions: <b>Contents</b> read and write, <b>Pull requests</b> read and write, <b>Commit statuses</b> read. GitHub adds{" "}
+                  <b>Metadata</b> read itself.
+                </li>
+                <li>Paste it here and save.</li>
+              </ol>
+              <form
+                className="flex items-end gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (token.trim()) save.mutate();
+                }}
+              >
+                <Field label={st?.set ? "Replace token" : "Token"} className="flex-1">
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="github_pat_…"
+                    value={token}
+                    onChange={(e) => setToken(e.target.value)}
+                  />
+                </Field>
+                <Button type="submit" variant="primary" size="md" disabled={!token.trim() || save.isPending}>
+                  {save.isPending ? "Checking…" : "Save"}
+                </Button>
+                {replacing && (
+                  <Button
+                    variant="ghost"
+                    size="md"
+                    onClick={() => {
+                      setReplacing(false);
+                      setToken("");
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                )}
+              </form>
+              {save.error && <ErrorText error={save.error} />}
+            </>
+          )}
         </div>
       )}
     </Panel>
