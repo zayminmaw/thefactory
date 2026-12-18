@@ -62,6 +62,11 @@ func (e *Engine) sync(ctx context.Context, p *store.Project) (bool, error) {
 		// Keep the clone's checkout at the default branch for read-only roles.
 		e.Runner.Git(ctx, e.WS.RepoPath(p.Name), "checkout", "-q", "-f", "-B", p.DefaultBranch, "origin/"+p.DefaultBranch)
 	}
+	// Spec check, onboarding and ticket writing run in the clone itself. Link
+	// after the checkout, which can change a project's skill overrides.
+	if err := e.WS.LinkSkills(ctx, e.WS.RepoPath(p.Name)); err != nil {
+		return false, fmt.Errorf("link skills: %w", err)
+	}
 	return has, nil
 }
 
