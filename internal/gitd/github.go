@@ -466,14 +466,15 @@ type ghUser struct {
 	Type  string `json:"type"`
 }
 
-// feedbackPage is GitHub's page size; one page of each kind is read, so a
-// PR with more than 100 reviews or comments of a kind since the last look
-// loses the oldest of them.
+// feedbackPage is GitHub's page size; one page of each kind is read (the
+// oldest first), so feedback past a PR's first 100 reviews, inline comments
+// or comments is not seen.
 const feedbackPage = "100"
 
 // PRFeedback returns the feedback written on a PR after since (RFC 3339;
 // empty: all of it), oldest first. Approvals, pending and dismissed reviews,
-// and empty review bodies are not feedback.
+// and empty bodies are not feedback. The reads carry no since parameter, so
+// each keeps one cached answer per PR and an unchanged one costs a 304.
 func (s *Service) PRFeedback(ctx context.Context, upstream string, number int, since string) ([]FeedbackItem, error) {
 	rp, t, err := s.repoAPI(upstream)
 	if err != nil {
@@ -485,15 +486,20 @@ func (s *Service) PRFeedback(ctx context.Context, upstream string, number int, s
 			return nil, fmt.Errorf("feedback since %q: %w", since, err)
 		}
 	}
-	newer := func(at string) bool {
-		ts, err := time.Parse(time.RFC3339, at)
-		return err == nil && ts.After(after)
-	}
-	q := url.Values{"per_page": {feedbackPage}}
-	if since != "" {
-		q.Set("since", since) // comments: updated at or after
-	}
 	var out []FeedbackItem
+	add := func(it FeedbackItem, u ghUser) {
+		at, err := time.Parse(time.RFC3339, it.At)
+		it.Body = strings.TrimSpace(it.Body)
+		if err != nil || !at.After(after) || it.Body == "" && it.State != "changes_requested" {
+			return
+		}
+		it.Author, it.Bot = u.Login, u.Type == "Bot"
+		out = append(out, it)
+	}
+	get := func(path string, v any) error {
+		_, err := s.api(ctx, t, http.MethodGet, fmt.Sprintf("%s/%s?per_page=%s", rp, path, feedbackPage), nil, v)
+		return err
+	}
 
 	var reviews []struct {
 		User        ghUser `json:"user"`
@@ -502,16 +508,13 @@ func (s *Service) PRFeedback(ctx context.Context, upstream string, number int, s
 		HTMLURL     string `json:"html_url"`
 		SubmittedAt string `json:"submitted_at"`
 	}
-	if _, err := s.api(ctx, t, http.MethodGet, fmt.Sprintf("%s/pulls/%d/reviews?per_page=%s", rp, number, feedbackPage), nil, &reviews); err != nil {
+	if err := get(fmt.Sprintf("pulls/%d/reviews", number), &reviews); err != nil {
 		return nil, err
 	}
 	for _, r := range reviews {
-		state := strings.ToLower(r.State)
-		body := strings.TrimSpace(r.Body)
-		if !newer(r.SubmittedAt) || (state != "changes_requested" && !(state == "commented" && body != "")) {
-			continue
+		if st := strings.ToLower(r.State); st == "changes_requested" || st == "commented" {
+			add(FeedbackItem{Kind: "review", State: st, Body: r.Body, URL: r.HTMLURL, At: r.SubmittedAt}, r.User)
 		}
-		out = append(out, FeedbackItem{Kind: "review", Author: r.User.Login, Bot: r.User.Type == "Bot", State: state, Body: body, URL: r.HTMLURL, At: r.SubmittedAt})
 	}
 
 	var inline []struct {
@@ -523,19 +526,15 @@ func (s *Service) PRFeedback(ctx context.Context, upstream string, number int, s
 		HTMLURL      string `json:"html_url"`
 		CreatedAt    string `json:"created_at"`
 	}
-	if _, err := s.api(ctx, t, http.MethodGet, fmt.Sprintf("%s/pulls/%d/comments?%s", rp, number, q.Encode()), nil, &inline); err != nil {
+	if err := get(fmt.Sprintf("pulls/%d/comments", number), &inline); err != nil {
 		return nil, err
 	}
 	for _, c := range inline {
-		if !newer(c.CreatedAt) {
-			continue
-		}
 		line := 0
 		if l := cmp.Or(c.Line, c.OriginalLine); l != nil {
 			line = *l
 		}
-		out = append(out, FeedbackItem{Kind: "inline", Author: c.User.Login, Bot: c.User.Type == "Bot", Path: c.Path, Line: line,
-			Body: strings.TrimSpace(c.Body), URL: c.HTMLURL, At: c.CreatedAt})
+		add(FeedbackItem{Kind: "inline", Path: c.Path, Line: line, Body: c.Body, URL: c.HTMLURL, At: c.CreatedAt}, c.User)
 	}
 
 	var comments []struct {
@@ -544,13 +543,11 @@ func (s *Service) PRFeedback(ctx context.Context, upstream string, number int, s
 		HTMLURL   string `json:"html_url"`
 		CreatedAt string `json:"created_at"`
 	}
-	if _, err := s.api(ctx, t, http.MethodGet, fmt.Sprintf("%s/issues/%d/comments?%s", rp, number, q.Encode()), nil, &comments); err != nil {
+	if err := get(fmt.Sprintf("issues/%d/comments", number), &comments); err != nil {
 		return nil, err
 	}
 	for _, c := range comments {
-		if newer(c.CreatedAt) && strings.TrimSpace(c.Body) != "" {
-			out = append(out, FeedbackItem{Kind: "comment", Author: c.User.Login, Bot: c.User.Type == "Bot", Body: strings.TrimSpace(c.Body), URL: c.HTMLURL, At: c.CreatedAt})
-		}
+		add(FeedbackItem{Kind: "comment", Body: c.Body, URL: c.HTMLURL, At: c.CreatedAt}, c.User)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].At < out[j].At })
 	return out, nil

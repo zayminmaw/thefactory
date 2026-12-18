@@ -156,11 +156,7 @@ func newHubHarness(t *testing.T, handler func(backend.RunSpec) *backend.Result) 
 // connected returns a project connected to the fake GitHub, setup approved.
 func (h *harness) connected(pp ProjectPatch) *store.Project {
 	p := h.project()
-	cards, _ := h.e.Store.ListCards(h.ctx, p.ID)
-	g := h.gate(cards[0].ID, "setup_approval")
-	if _, err := h.e.Decide(h.ctx, g.ID, true, GateDecision{}); err != nil {
-		h.t.Fatal(err)
-	}
+	h.approveSetup(p)
 	u := ghURL
 	pp.RepoURL = &u
 	p, err := h.e.PatchProject(h.ctx, p.ID, pp)

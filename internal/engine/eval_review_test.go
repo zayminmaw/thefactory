@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -123,7 +124,7 @@ func loadEvalCases(t *testing.T, dir string, only []string) []*evalCase {
 	}
 	var out []*evalCase
 	for _, e := range entries {
-		if !e.IsDir() || (len(only) > 0 && !contains(only, e.Name())) {
+		if !e.IsDir() || (len(only) > 0 && !slices.Contains(only, e.Name())) {
 			continue
 		}
 		c := &evalCase{Name: e.Name(), files: filepath.Join(dir, "cases", e.Name(), "files")}
@@ -152,15 +153,6 @@ func loadEvalCases(t *testing.T, dir string, only []string) []*evalCase {
 	return out
 }
 
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
-
 func readJSONFile(t *testing.T, path string, v any) {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -172,9 +164,9 @@ func readJSONFile(t *testing.T, path string, v any) {
 	}
 }
 
-func copyTree(t *testing.T, from, to string) {
-	t.Helper()
-	err := filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
+// copyTree copies a folder over another, overwriting files.
+func copyTree(from, to string) error {
+	return filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -189,9 +181,6 @@ func copyTree(t *testing.T, from, to string) {
 		}
 		return os.WriteFile(dst, b, 0o644)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 }
 
 // evalBackend sends Reviewer runs to the real backend until the card has a
@@ -248,20 +237,8 @@ func (h *evalHandler) handle(spec backend.RunSpec) *backend.Result {
 		json.Unmarshal(c.Card.Plan, &plan)
 		return backend.FakeResult(plan)
 	case "factory-implement":
-		copyTreeErr := filepath.WalkDir(c.files, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return err
-			}
-			rel, _ := filepath.Rel(c.files, p)
-			b, err := os.ReadFile(p)
-			if err != nil {
-				return err
-			}
-			os.MkdirAll(filepath.Dir(filepath.Join(spec.Worktree, rel)), 0o755)
-			return os.WriteFile(filepath.Join(spec.Worktree, rel), b, 0o644)
-		})
-		if copyTreeErr != nil {
-			return &backend.Result{Error: copyTreeErr.Error()}
+		if err := copyTree(c.files, spec.Worktree); err != nil {
+			return &backend.Result{Error: err.Error()}
 		}
 		backend.FakeGit(spec.Worktree, "add", "-A")
 		backend.FakeGit(spec.Worktree, "commit", "-q", "-m", c.Card.Title) // a re-run after review has nothing new
@@ -323,7 +300,9 @@ func newEvalEngine(t *testing.T, s config.Settings, real backend.Backend, h *eva
 func newEvalProject(t *testing.T, e *Engine, base, name, prefix string) *store.Project {
 	t.Helper()
 	src := filepath.Join(t.TempDir(), name)
-	copyTree(t, base, src)
+	if err := copyTree(base, src); err != nil {
+		t.Fatal(err)
+	}
 	git(t, src, "init", "-q", "-b", "main")
 	git(t, src, "add", "-A")
 	git(t, src, "commit", "-q", "-m", "notes-api")

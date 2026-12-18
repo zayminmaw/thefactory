@@ -56,10 +56,17 @@ func TestGamingSignalRaisesTierAndReachesReviewer(t *testing.T) {
 	}
 }
 
-// A Fixer commit that changes only tests is flagged.
+// A Fixer commit that changes only tests is flagged, and the Reviewer is told.
 func TestGamingFixerTestsOnly(t *testing.T) {
+	var mu sync.Mutex
+	var reviewPack string
 	h := newHarness(t, func(spec backend.RunSpec) *backend.Result {
 		switch spec.Skill {
+		case "factory-review":
+			b, _ := os.ReadFile(filepath.Join(spec.Worktree, spec.ContextFile))
+			mu.Lock()
+			reviewPack = string(b)
+			mu.Unlock()
 		case "factory-onboard":
 			return backend.FakeResult(map[string]any{"summary": "demo", "languages": []string{"shell"}, "package_manager": "",
 				"commands":   map[string]string{"setup": "", "lint": "", "typecheck": "", "test": "test ! -f tests/broken.txt", "test_related": "", "build": "", "e2e": ""},
@@ -85,5 +92,10 @@ func TestGamingFixerTestsOnly(t *testing.T) {
 	h.gate(c.ID, "push_approval")
 	if r := strings.Join(h.card(c.ID).RiskReasons, "\n"); !strings.Contains(r, "medium: test gaming? fixer tests only in tests/broken.txt: fix CI (try 1) changed only tests") {
 		t.Fatalf("reasons %s", r)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(reviewPack, "(strong) fixer tests only in tests/broken.txt") {
+		t.Fatalf("review pack lacks the Fixer signal:\n%s", reviewPack)
 	}
 }

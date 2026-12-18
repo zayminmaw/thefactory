@@ -292,3 +292,29 @@ func TestRefreshCardByHand(t *testing.T) {
 		t.Fatal("rebased a card that was never pushed")
 	}
 }
+
+// A conflict only in CHANGELOG.md is settled by fixed code during a rebase:
+// the card stays Done, is pushed again, and keeps its changelog entry.
+func TestRefreshSettlesChangelogConflict(t *testing.T) {
+	h, _ := newHubHarness(t, nil)
+	p := h.connected(ProjectPatch{})
+	c := h.newCard(p, "Add feature")
+	first := h.pushedWithPR(c.ID).PushedSHA
+	if !strings.Contains(git(t, h.src, "show", first+":CHANGELOG.md"), "("+c.Key+")") {
+		t.Fatal("the card has no changelog entry to conflict on")
+	}
+	commitOnMain(t, h.src, "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n### Fixed\n- Another card (OTHER-1)\n")
+	h.e.checkMerged(h.ctx)
+	if err := h.e.RefreshCard(h.ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("rebased", func() bool { return h.card(c.ID).PushedSHA != first && !h.e.isRefreshing(c.ID) })
+	got := h.card(c.ID)
+	if got.Column != board.Done {
+		t.Fatalf("card left Done: %s", got.Column)
+	}
+	log := git(t, h.src, "show", got.PushedSHA+":CHANGELOG.md")
+	if !strings.Contains(log, "(OTHER-1)") || !strings.Contains(log, "("+c.Key+")") {
+		t.Fatalf("changelog after the rebase:\n%s", log)
+	}
+}

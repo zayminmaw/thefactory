@@ -269,6 +269,11 @@ func (e *Engine) move(ctx context.Context, c *store.Card, to, actor, reason stri
 	if to == board.Done {
 		now := store.Now()
 		c.DoneAt = &now
+	} else if to != board.NeedsYou && c.DoneAt != nil {
+		// A card that was Done goes back to work (directly, or through a
+		// gate): whether the factory merges it is decided again at its next
+		// push. Gates on a Done card (Needs you, then back) keep the state.
+		c.DoneAt, c.AutoMerge, c.MergeWaitSince = nil, false, 0
 	}
 	if err := e.Store.UpdateCard(ctx, c); err != nil {
 		return err

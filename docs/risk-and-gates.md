@@ -18,7 +18,7 @@ Deterministic checks fail closed. If an input to the rules or guards cannot be r
 
 ## Test-gaming checks
 
-Agents sometimes make checks pass instead of making the code right: a skipped test, a removed or loosened assertion, a suppressed type or lint error, an empty error handler, a Fixer try that changes only tests. One study of 327 agent pull requests found such a cheat in about 2% (strict count) to 8% (loose count) of them ([write-up](https://dev.to/moonrunnerkc/ai-agents-cheat-on-pull-requests-i-mined-327-of-them-to-prove-it-43ij)). In Review, fixed code (`internal/risk/gaming.go`) looks for these patterns in the lines the diff adds and removes, and in each `fix CI (try N)` commit:
+Agents sometimes make checks pass instead of making the code right: a skipped test, a removed or loosened assertion, a suppressed type or lint error, an empty error handler, a Fixer try that changes only tests. One study of 327 agent pull requests found such a cheat in about 2% (strict count) to 8% (loose count) of them ([write-up](https://dev.to/moonrunnerkc/ai-agents-cheat-on-pull-requests-i-mined-327-of-them-to-prove-it-43ij)). Fixed code (`internal/risk/gaming.go`) looks for these patterns in the lines the diff adds and removes, in Review, and checks each Fixer try when the factory commits it, in Building or Verifying:
 
 | Signal | Strength |
 | --- | --- |
@@ -29,7 +29,7 @@ Agents sometimes make checks pass instead of making the code right: a skipped te
 | Exact assertions replaced by looser ones (`toEqual` to `toBeTruthy`, `assert.Equal` to `assert.True`) | Hint |
 | An empty error handler (`catch {}`, `except: pass`, `if err != nil {}`) | Hint |
 
-A line that only moved (the same pattern removed elsewhere in the file) does not count. The checks are noisy (the same study measured 40 to 50% precision for similar detectors), so they never block. `factory.yaml` `risk.gaming` sets what they do: `raise` (default) raises the tier to at least medium for a strong signal, with the signal as the reason, so a human sees the push; `hint` and `raise` both list every signal for the Reviewer under "Diff checks (may be false alarms)", and post them on the card thread; `off` turns them off.
+A line that only moved (the same pattern removed elsewhere in the file) does not count. The checks are noisy (the same study measured 40 to 50% precision for similar detectors), so they never block. `factory.yaml` `risk.gaming` sets what they do: `raise` (default) raises the tier to at least medium for a strong signal, with the signal as the reason, so a human sees the push; `hint` and `raise` both post every signal on the card thread and list the diff's signals for the Reviewer under "Diff checks (may be false alarms)" (in `raise`, flagged Fixer tries too); `off` turns them off.
 
 ## Gates in Needs you
 

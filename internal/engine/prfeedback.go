@@ -4,13 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"thefactory/internal/board"
 	"thefactory/internal/ci"
 	"thefactory/internal/gitd"
+	"thefactory/internal/gitx"
+	"thefactory/internal/sandbox"
 	"thefactory/internal/store"
+	"thefactory/internal/workspace"
 )
 
 // After a push: keeping the card's branch current with the default branch,
@@ -28,14 +33,11 @@ const (
 	maxFeedbackHint = 8000
 )
 
-// reopen sends a pushed, unmerged Done card back into the pipeline at col.
-// Its branch and pull request stay: the next push updates the PR, and
-// whether the factory merges it is decided again then. The caller holds
-// the card lock.
+// reopen sends a pushed, unmerged Done card back into the pipeline at col
+// with fresh round counts (move clears its Done state). Its branch and pull
+// request stay: the next push updates the PR. The caller holds the lock.
 func (e *Engine) reopen(ctx context.Context, c *store.Card, col, actor, reason string) error {
-	c.AutoMerge, c.MergeWaitSince = false, 0
 	c.ReviewRound, c.StageAttempt = 0, 0
-	c.DoneAt = nil
 	return e.move(ctx, c, col, actor, reason)
 }
 
@@ -63,7 +65,8 @@ func (e *Engine) RefreshCard(ctx context.Context, id int64) error {
 }
 
 // startRefresh starts refresh in the background unless one is running for
-// the card. auto counts it against maxAutoRefresh.
+// the card, and reports whether it started. auto counts it against
+// maxAutoRefresh.
 func (e *Engine) startRefresh(c *store.Card, auto bool, why string) bool {
 	e.mu.Lock()
 	if e.refreshing[c.ID] {
@@ -72,21 +75,20 @@ func (e *Engine) startRefresh(c *store.Card, auto bool, why string) bool {
 	}
 	e.refreshing[c.ID] = true
 	e.mu.Unlock()
-	err := e.ProjectBackground(c.ProjectID, "refresh "+c.Key, func(ctx context.Context) error {
-		defer func() {
-			e.mu.Lock()
-			delete(e.refreshing, c.ID)
-			e.mu.Unlock()
-		}()
-		return e.refresh(ctx, c.ID, auto, why)
-	})
-	if err != nil {
+	release := func() {
 		e.mu.Lock()
 		delete(e.refreshing, c.ID)
 		e.mu.Unlock()
+	}
+	err := e.ProjectBackground(c.ProjectID, "refresh "+c.Key, func(ctx context.Context) error {
+		defer release()
+		return e.refresh(ctx, c.ID, auto, why)
+	})
+	if err != nil {
+		release()
 		e.Log.Warn("refresh not started", "card", c.Key, "err", err)
 	}
-	return true
+	return err == nil
 }
 
 func (e *Engine) isRefreshing(id int64) bool {
@@ -95,11 +97,29 @@ func (e *Engine) isRefreshing(id int64) bool {
 	return e.refreshing[id]
 }
 
+// withPushed runs fn under the card's lock if the card is unchanged since
+// the refresh began: same generation (no human interrupt), still pushed and
+// unmerged in Done, at the same pushed commit. Otherwise it does nothing.
+func (e *Engine) withPushed(ctx context.Context, id, gen int64, pushed string, fn func(c *store.Card, p *store.Project) error) error {
+	err := e.apply(ctx, id, gen, func(c *store.Card, p *store.Project) error {
+		if !pushedOpen(c) || c.PushedSHA != pushed {
+			return nil // the card moved on meanwhile
+		}
+		return fn(c, p)
+	})
+	if errors.Is(err, ErrStale) {
+		return nil
+	}
+	return err
+}
+
 // refresh rebases a pushed card's branch onto the latest default branch and
 // runs CI on the result, without an agent. Clean and green: it pushes, and
-// the PR follows. Conflicts or red CI: the card goes back to Verifying,
-// where the Implementer resolves conflicts (then Review looks again) and
-// the Fixer fixes CI, and the push follows the usual gates.
+// the PR follows. A conflict only in CHANGELOG.md is settled by fixed code,
+// which then writes the card's entry again. Other conflicts, or red CI: the
+// card goes back to Verifying, where the Implementer resolves conflicts
+// (then Review looks again) and the Fixer fixes CI, and the push follows the
+// usual gates.
 func (e *Engine) refresh(ctx context.Context, id int64, auto bool, why string) error {
 	se, err := e.load(ctx, id)
 	if err != nil {
@@ -110,62 +130,107 @@ func (e *Engine) refresh(ctx context.Context, id int64, auto bool, why string) e
 	}
 	pushed := se.card.PushedSHA
 	gen := e.generation(id)
+	stop := func(why string) error {
+		return e.withPushed(ctx, id, gen, pushed, func(c *store.Card, _ *store.Project) error { return e.refreshFailed(ctx, c, auto, why) })
+	}
+	reopen := func(msg string) error {
+		return e.withPushed(ctx, id, gen, pushed, func(c *store.Card, _ *store.Project) error {
+			if auto {
+				c.RefreshCount++
+			}
+			e.note(ctx, id, "system", "note", msg)
+			return e.reopen(ctx, c, board.Verifying, "system", "rebase onto the latest default branch")
+		})
+	}
 	if err := e.ensureWorktree(ctx, se, gen); err != nil {
-		return e.refreshStop(ctx, id, pushed, auto, "could not prepare the worktree: "+err.Error())
+		return stop("could not prepare the worktree: " + err.Error())
 	}
 	if !se.hasCommits {
 		return nil
 	}
-	if err := e.startServices(ctx, se); err != nil {
-		return e.refreshStop(ctx, id, pushed, auto, "could not start services for CI: "+err.Error())
-	}
 	base := se.base()
-	// The worktree may be behind the pushed commit (rebuilt) or ahead of it
-	// (never). Start from what was pushed.
+	// The worktree may be behind the pushed commit (rebuilt). Start from
+	// what was pushed.
 	if _, err := e.Runner.Git(ctx, se.wt, "reset", "-q", "--hard", pushed); err != nil {
-		return e.refreshStop(ctx, id, pushed, auto, "could not check out the pushed commit: "+err.Error())
+		return stop("could not check out the pushed commit: " + err.Error())
 	}
 	if _, err := e.Runner.Git(ctx, se.wt, "merge-base", "--is-ancestor", base, "HEAD"); err == nil {
 		e.note(ctx, id, "system", "note", fmt.Sprintf("Rebase (%s): the branch already contains the latest %s; nothing to do.", why, base))
 		return nil
 	}
 	if _, err := e.Runner.Git(ctx, se.wt, "rebase", "-q", base); err != nil {
-		e.Runner.Git(ctx, se.wt, "rebase", "--abort")
-		return e.refreshReopen(ctx, id, pushed, auto, fmt.Sprintf("Rebase (%s): the branch conflicts with the latest %s. Back to Verifying: the Implementer resolves the conflicts, then the Reviewer looks again.", why, base))
+		if !e.settleChangelogConflicts(ctx, se.wt) {
+			e.Runner.Git(ctx, se.wt, "rebase", "--abort")
+			return reopen(fmt.Sprintf("Rebase (%s): the branch conflicts with the latest %s. Back to Verifying: the Implementer resolves the conflicts, then the Reviewer looks again.", why, base))
+		}
+		if err := e.restoreChangelogEntry(ctx, se, pushed); err != nil {
+			return stop("could not write the changelog entry again: " + err.Error())
+		}
 	}
-	res := ci.Run(ctx, e.Runner, se.wt, se.cfg.Commands, ci.Options{})
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if err := e.startServices(ctx, se); err != nil {
+		return stop("could not start services for CI: " + err.Error())
 	}
-	if _, err := e.saveArtifact(ctx, id, 0, "ci_log", "CI after rebase", []byte(res.Log()), ""); err != nil {
+	res, err := e.runCI(ctx, se, "CI after rebase", ci.Options{})
+	if err != nil {
 		return err
 	}
 	if !res.OK {
-		return e.refreshReopen(ctx, id, pushed, auto, fmt.Sprintf("Rebase (%s): CI fails on top of the latest %s (%s). Back to Verifying, where the Fixer takes it.", why, base, res.FailedStep))
+		return reopen(fmt.Sprintf("Rebase (%s): CI fails on top of the latest %s (%s). Back to Verifying, where the Fixer takes it.", why, base, res.FailedStep))
 	}
-	unlock := e.lockCard(id)
-	defer unlock()
-	c, err := e.Store.GetCard(ctx, id)
+	return e.withPushed(ctx, id, gen, pushed, func(c *store.Card, p *store.Project) error {
+		sha, err := e.Pusher.Push(ctx, p.Name, e.wsProject(p).Upstream, e.WS.RepoPath(p.Name), c.Branch)
+		if err != nil {
+			return e.refreshFailed(ctx, c, auto, "the push failed: "+err.Error())
+		}
+		if auto {
+			c.RefreshCount++
+		}
+		c.PushedSHA, c.MergeWaitSince = sha, 0
+		e.note(ctx, id, "system", "note", fmt.Sprintf("Rebase (%s): rebased onto the latest %s, CI passed, pushed %s.%s", why, base, short(sha), prSuffix(c)))
+		return e.saveCard(ctx, c)
+	})
+}
+
+// restoreChangelogEntry writes the card's changelog entry, as it was in the
+// pushed commit, into the rebased CHANGELOG.md (settleChangelogConflicts
+// kept the default branch's version) and commits it.
+func (e *Engine) restoreChangelogEntry(ctx context.Context, se *stageEnv, pushed string) error {
+	old, err := e.Runner.Git(ctx, se.wt, "show", pushed+":CHANGELOG.md")
 	if err != nil {
+		return nil // the card had no changelog entry
+	}
+	category, entry, ok := changelogEntry(old, se.card.Key)
+	if !ok {
+		return nil
+	}
+	path := filepath.Join(se.wt, "CHANGELOG.md")
+	cur, err := sandbox.ReadFile(se.wt, path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if !pushedOpen(c) || c.PushedSHA != pushed {
-		return nil // the card moved on meanwhile
-	}
-	p, err := e.Store.GetProject(ctx, c.ProjectID)
-	if err != nil {
+	if err := e.Runner.WriteFile(ctx, path, []byte(AddChangelogEntry(RemoveChangelogEntry(string(cur), se.card.Key), category, entry))); err != nil {
 		return err
 	}
-	sha, err := e.Pusher.Push(ctx, p.Name, e.wsProject(p).Upstream, e.WS.RepoPath(p.Name), c.Branch)
-	if err != nil {
-		return e.refreshFailed(ctx, c, auto, "the push failed: "+err.Error())
+	_, err = gitx.CommitAll(ctx, e.Runner, se.wt, se.card.Key+": changelog")
+	return err
+}
+
+// changelogEntry finds a card's entry ("- text (KEY)") in a changelog and
+// the "### category" heading it sits under.
+func changelogEntry(doc, key string) (category, entry string, ok bool) {
+	suffix := "(" + key + ")"
+	for _, l := range strings.Split(doc, "\n") {
+		t := strings.TrimSpace(l)
+		switch {
+		case strings.HasPrefix(t, "### "):
+			category = strings.TrimSpace(strings.TrimPrefix(t, "### "))
+		case strings.HasPrefix(t, "## "):
+			category = ""
+		case strings.HasPrefix(t, "- ") && strings.HasSuffix(t, suffix) && category != "":
+			return category, strings.TrimPrefix(t, "- "), true
+		}
 	}
-	if auto {
-		c.RefreshCount++
-	}
-	c.PushedSHA, c.MergeWaitSince = sha, 0
-	e.note(ctx, id, "system", "note", fmt.Sprintf("Rebase (%s): rebased onto the latest %s, CI passed, pushed %s.%s", why, base, short(sha), prSuffix(c)))
-	return e.saveCard(ctx, c)
+	return "", "", false
 }
 
 func prSuffix(c *store.Card) string {
@@ -173,32 +238,6 @@ func prSuffix(c *store.Card) string {
 		return fmt.Sprintf(" Pull request #%d now shows the rebased branch.", c.PRNumber)
 	}
 	return ""
-}
-
-// refreshReopen sends the card back to Verifying with a note.
-func (e *Engine) refreshReopen(ctx context.Context, id int64, pushed string, auto bool, msg string) error {
-	unlock := e.lockCard(id)
-	defer unlock()
-	c, err := e.Store.GetCard(ctx, id)
-	if err != nil || !pushedOpen(c) || c.PushedSHA != pushed {
-		return err
-	}
-	if auto {
-		c.RefreshCount++
-	}
-	e.note(ctx, id, "system", "note", msg)
-	return e.reopen(ctx, c, board.Verifying, "system", "rebase onto the latest default branch")
-}
-
-// refreshStop reports a refresh that could not run.
-func (e *Engine) refreshStop(ctx context.Context, id int64, pushed string, auto bool, why string) error {
-	unlock := e.lockCard(id)
-	defer unlock()
-	c, err := e.Store.GetCard(ctx, id)
-	if err != nil || !pushedOpen(c) || c.PushedSHA != pushed {
-		return err
-	}
-	return e.refreshFailed(ctx, c, auto, why)
 }
 
 // refreshFailed: an auto-merge card comes to Needs you (it cannot merge as
@@ -226,7 +265,7 @@ func (e *Engine) autoRefresh(ctx context.Context, c *store.Card, why string) err
 // baseMoved reports whether the default branch has commits the pushed
 // branch lacks, as of the clone's last sync.
 func (e *Engine) baseMoved(ctx context.Context, p *store.Project, c *store.Card) bool {
-	_, err := e.Runner.Git(ctx, e.WS.RepoPath(p.Name), "merge-base", "--is-ancestor", "origin/"+p.DefaultBranch, c.PushedSHA)
+	_, err := e.Runner.Git(ctx, e.WS.RepoPath(p.Name), "merge-base", "--is-ancestor", workspace.BaseRef(e.wsProject(p)), c.PushedSHA)
 	var ee interface{ ExitCode() int }
 	return err != nil && errors.As(err, &ee) && ee.ExitCode() == 1
 }
@@ -255,7 +294,7 @@ func (e *Engine) checkFeedback(ctx context.Context, p *store.Project, seen *stor
 	c.FeedbackSeenAt = items[len(items)-1].At
 	c.Hint = feedbackHint(c.PRNumber, items)
 	summary := fmt.Sprintf("New feedback on pull request #%d (%s)", c.PRNumber, feedbackWho(items))
-	payload := map[string]any{"pr_number": c.PRNumber, "pr_url": c.PRURL, "items": items}
+	payload := map[string]any{"pr_number": c.PRNumber, "pr_url": c.PRURL} // the feedback itself is in the hint and the thread
 	if p.Settings.PRFeedback == store.PRFeedbackAuto {
 		if c.FeedbackRounds < maxFeedbackRounds {
 			c.FeedbackRounds++
@@ -263,7 +302,6 @@ func (e *Engine) checkFeedback(ctx context.Context, p *store.Project, seen *stor
 			return e.reopen(ctx, c, board.Building, "github", "pull request feedback")
 		}
 		summary += fmt.Sprintf("; the factory already reworked it %d times on its own", c.FeedbackRounds)
-		payload["limit"] = true
 	}
 	e.note(ctx, c.ID, "system", "note", summary+". Send it to the factory or ignore it:\n\n"+c.Hint)
 	return e.escalate(ctx, c, "pr_feedback", board.Done, summary, payload)

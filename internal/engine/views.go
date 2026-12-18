@@ -544,8 +544,8 @@ func (e *Engine) PatchProject(ctx context.Context, id int64, pp ProjectPatch) (*
 	if err := e.checkMergeSwitches(ctx, id, pp); err != nil {
 		return nil, err
 	}
-	if pp.PRFeedback != nil && *pp.PRFeedback != store.PRFeedbackAsk && *pp.PRFeedback != store.PRFeedbackAuto {
-		return nil, invalid("pr_feedback must be %s or %s", store.PRFeedbackAsk, store.PRFeedbackAuto)
+	if pp.PRFeedback != nil && !slices.Contains(store.PRFeedbackModes, *pp.PRFeedback) {
+		return nil, invalid("pr_feedback must be one of %v", store.PRFeedbackModes)
 	}
 	var turnedDark bool
 	p, err := e.updateProject(ctx, id, func(p *store.Project) {

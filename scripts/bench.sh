@@ -28,19 +28,9 @@ fi
 if [[ -n "${BENCH_SETTINGS:-}" ]]; then
   cp "$BENCH_SETTINGS" "$work/data/settings.yaml"
 else
-  # The factory's default model mapping; Codex off (Claude only).
-  cat > "$work/data/settings.yaml" <<EOF
-port: $port
-concurrency: {per_backend: 2, build: 2}
-models:
-  claude: {small: haiku, mid: sonnet, strong: opus}
-  codex: {}
-disabled_backends: [codex]
-stall_minutes: 10
-retention: {runs_days: 90, events_days: 30, signatures_days: 180, worktree_hours: 24}
-preview_ports: {from: 4100, to: 4199}
-cancel_grace_seconds: 20
-EOF
+  # Everything else is the factory's defaults (LoadSettings fills them in),
+  # so the suite measures the default model mapping. Codex off: Claude only.
+  printf 'port: %s\ndisabled_backends: [codex]\n' "$port" > "$work/data/settings.yaml"
 fi
 
 fake=()

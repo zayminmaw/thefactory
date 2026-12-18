@@ -295,7 +295,18 @@ func (e *Engine) openPR(ctx context.Context, c *store.Card, p *store.Project, pu
 		e.note(ctx, c.ID, "system", "note", msg)
 		return
 	}
-	pr, err := e.Pusher.OpenPR(ctx, e.wsProject(p).Upstream, c.Branch, p.DefaultBranch, prTitle(c), e.prBody(ctx, c))
+	up := e.wsProject(p).Upstream
+	verb := "Opened"
+	var pr gitd.PR
+	if prev > 0 {
+		// A re-push after a rebase or rework: the open PR follows the branch.
+		if pr, err = e.Pusher.GetPR(ctx, up, prev, false); err == nil && pr.State == "open" {
+			verb = "Updated"
+		}
+	}
+	if verb == "Opened" {
+		pr, err = e.Pusher.OpenPR(ctx, up, c.Branch, p.DefaultBranch, prTitle(c), e.prBody(ctx, c))
+	}
 	if err != nil {
 		e.note(ctx, c.ID, "system", "note", pushed+"\nCould not open the pull request: "+err.Error()+". Open it with the button on the card.")
 		return
@@ -306,10 +317,6 @@ func (e *Engine) openPR(ctx context.Context, c *store.Card, p *store.Project, pu
 	}
 	why := autoMergeReason(p, c)
 	c.AutoMerge = why != ""
-	verb := "Opened"
-	if pr.Number == prev {
-		verb = "Updated" // a re-push after a rebase or rework: GitHub kept the open PR
-	}
 	msg := fmt.Sprintf("%s\n%s pull request #%d: %s", pushed, verb, pr.Number, pr.URL)
 	if c.AutoMerge {
 		msg += fmt.Sprintf("\nThe factory merges it when GitHub's checks pass (%s).", why)
@@ -346,6 +353,7 @@ func (e *Engine) watchMerges(ctx context.Context) {
 		return
 	}
 	projects := map[int64]*store.Project{}
+	synced := map[int64]error{} // one fetch per project per pass, when a PR is about to merge
 	for _, c := range cards {
 		pctx, done, ok := e.beginProjectWork(c.ProjectID)
 		if !ok {
@@ -358,7 +366,7 @@ func (e *Engine) watchMerges(ctx context.Context) {
 			}
 		}
 		if err == nil {
-			err = e.watchMerge(pctx, p, c)
+			err = e.watchMerge(pctx, p, c, synced)
 		}
 		done()
 		if err != nil && ctx.Err() == nil {
@@ -370,17 +378,20 @@ func (e *Engine) watchMerges(ctx context.Context) {
 // watchMerge decides, for one auto-merge card, to wait, merge or ask. It
 // reads GitHub before taking the card lock, then checks the card has not
 // changed meanwhile.
-func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.Card) error {
+func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.Card, synced map[int64]error) error {
 	up := e.wsProject(p).Upstream
 	if e.isRefreshing(seen.ID) {
 		return nil
 	}
 	pr, prErr := e.Pusher.GetPR(ctx, up, seen.PRNumber, true)
+	var syncErr error
 	if prErr == nil && pr.State == "open" && pr.MergeableState == "clean" {
-		// About to merge: fetch, so the base-moved check below sees the
-		// default branch as it is now, not as of the last merge check.
-		if _, err := e.sync(ctx, p); err != nil {
-			return e.mergeWaitLocked(ctx, seen.ID, seen, "could not fetch the default branch: "+err.Error())
+		// About to merge: fetch (once per project per pass), so the
+		// base-moved check below sees the default branch as it is now.
+		var done bool
+		if syncErr, done = synced[p.ID]; !done {
+			_, syncErr = e.sync(ctx, p)
+			synced[p.ID] = syncErr
 		}
 	}
 	unlock := e.lockCard(seen.ID)
@@ -391,6 +402,9 @@ func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.C
 	}
 	if c.Column != board.Done || c.Merged || !c.AutoMerge || c.PRNumber != seen.PRNumber || c.PushedSHA != seen.PushedSHA {
 		return nil
+	}
+	if syncErr != nil {
+		return e.mergeWait(ctx, c, "could not fetch the default branch: "+syncErr.Error())
 	}
 	if prErr != nil {
 		if gitd.IsPermanent(prErr) {
@@ -445,17 +459,6 @@ func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.C
 }
 
 func short(sha string) string { return sha[:min(12, len(sha))] }
-
-// mergeWaitLocked is mergeWait for a caller that does not hold the lock.
-func (e *Engine) mergeWaitLocked(ctx context.Context, id int64, seen *store.Card, why string) error {
-	unlock := e.lockCard(id)
-	defer unlock()
-	c, err := e.Store.GetCard(ctx, id)
-	if err != nil || c.Column != board.Done || c.Merged || !c.AutoMerge || c.PushedSHA != seen.PushedSHA {
-		return err
-	}
-	return e.mergeWait(ctx, c, why)
-}
 
 // mergeWait keeps waiting, up to mergeWaitLimit, then asks the human.
 func (e *Engine) mergeWait(ctx context.Context, c *store.Card, why string) error {

@@ -49,6 +49,8 @@ const (
 	PRFeedbackAuto = "auto"
 )
 
+var PRFeedbackModes = []string{PRFeedbackAsk, PRFeedbackAuto}
+
 type AC struct {
 	ID     int64  `json:"id"`
 	Key    string `json:"key"`

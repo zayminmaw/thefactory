@@ -26,16 +26,19 @@ const (
 
 // Signal is one finding of the detectors.
 type Signal struct {
-	Kind   string `json:"kind"`
-	Strong bool   `json:"strong"`
-	File   string `json:"file"`
-	Line   int    `json:"line,omitempty"` // in the new file; 0 when the signal is a count
-	Detail string `json:"detail"`
+	Kind   string
+	Strong bool
+	File   string
+	Line   int // in the new file; 0 when the signal is a count
+	Detail string
 }
+
+// GamingReasonPrefix starts a risk reason raised by a test-gaming signal.
+const GamingReasonPrefix = "medium: test gaming? "
 
 // Reason is the signal as a risk reason ("medium: test gaming? ...").
 func (s Signal) Reason() string {
-	return "medium: test gaming? " + s.String()
+	return GamingReasonPrefix + s.String()
 }
 
 func (s Signal) String() string {
@@ -43,8 +46,11 @@ func (s Signal) String() string {
 	if s.Line > 0 {
 		at += ":" + strconv.Itoa(s.Line)
 	}
-	return fmt.Sprintf("%s in %s: %s", strings.ReplaceAll(s.Kind, "_", " "), at, s.Detail)
+	return fmt.Sprintf("%s in %s: %s", KindLabel(s.Kind), at, s.Detail)
 }
+
+// KindLabel is a signal kind as people read it ("test disabled").
+func KindLabel(kind string) string { return strings.ReplaceAll(kind, "_", " ") }
 
 var (
 	reDisabled = regexp.MustCompile(`\b(describe|it|test|context|suite)\.(skip|only|todo)\s*\(|\b(xit|xdescribe|xtest|fit|fdescribe)\s*\(|\bt\.Skip(f|Now)?\s*\(|@pytest\.mark\.(skip|skipif|xfail)\b|@unittest\.(skip|expectedFailure)\b|@(Disabled|Ignore)\b|#\[ignore\]`)
@@ -60,11 +66,10 @@ var (
 )
 
 type fileDiff struct {
-	path     string
-	isNew    bool
-	added    []diffLine
-	removed  []string
-	isBinary bool
+	path    string
+	isNew   bool
+	added   []diffLine
+	removed []string
 }
 
 type diffLine struct {
@@ -89,8 +94,6 @@ func parseDiff(diff string) []*fileDiff {
 		case cur == nil:
 		case strings.HasPrefix(l, "new file mode"):
 			cur.isNew = true
-		case strings.HasPrefix(l, "Binary files "):
-			cur.isBinary = true
 		case strings.HasPrefix(l, "+++ "):
 			if p := strings.TrimPrefix(l, "+++ "); p != "/dev/null" {
 				cur.path = strings.TrimPrefix(p, "b/")
@@ -144,7 +147,7 @@ func clip(s string) string {
 func Gaming(diff string) []Signal {
 	var out []Signal
 	for _, f := range parseDiff(diff) {
-		if f.path == "" || f.isBinary || exempt(f.path) {
+		if f.path == "" || exempt(f.path) { // a binary file has no +/- lines
 			continue
 		}
 		test := IsTest(f.path)
