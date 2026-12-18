@@ -512,11 +512,23 @@ func (e *Engine) applyDecision(ctx context.Context, c *store.Card, p *store.Proj
 		}
 	case "merge_blocked":
 		c.MergeWaitSince, c.AutoMerge = 0, approve
+		c.RefreshCount = 0 // try again: the factory may rebase it again
 		reason := "merge taken over by you"
 		if approve {
 			reason = "merge: try again"
 		}
 		err = e.move(ctx, c, board.Done, actor, reason)
+	case "pr_feedback":
+		if approve {
+			c.FeedbackRounds++
+			if note := strings.TrimSpace(d.Note); note != "" {
+				c.Hint += "\nFrom the human: " + note + "\n"
+			}
+			err = e.reopen(ctx, c, board.Building, actor, "pull request feedback sent to the factory")
+		} else {
+			c.Hint = ""
+			err = e.move(ctx, c, board.Done, actor, "pull request feedback ignored")
+		}
 	case "setup_approval":
 		if approve {
 			err = e.approveSetup(ctx, c, p)

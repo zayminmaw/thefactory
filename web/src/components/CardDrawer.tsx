@@ -445,7 +445,7 @@ function History({ cardId }: { cardId: number }) {
   );
 }
 
-type Action = "cancel" | "retry" | "unlock" | "merged" | "delete";
+type Action = "cancel" | "retry" | "unlock" | "merged" | "rebase" | "delete";
 
 function CardMenu({ card, onEdit, onDeleted }: { card: Card; onEdit: () => void; onDeleted: () => void }) {
   const qc = useQueryClient();
@@ -455,13 +455,14 @@ function CardMenu({ card, onEdit, onDeleted }: { card: Card; onEdit: () => void;
   const act = useMutation({
     mutationFn: async (what: Action) => {
       if (what === "merged") return unwrap(api.POST("/api/cards/{id}/merged", p));
+      if (what === "rebase") return unwrap(api.POST("/api/cards/{id}/rebase", p));
       if (what === "cancel") return unwrap(api.POST("/api/cards/{id}/cancel", p));
       if (what === "retry") return unwrap(api.POST("/api/cards/{id}/retry", p));
       if (what === "unlock") return unwrap(api.POST("/api/cards/{id}/unlock-tests", p));
       return unwrap(api.DELETE("/api/cards/{id}", p));
     },
     onSuccess: (_d, what) => {
-      toast({ cancel: "Run cancelled", retry: "Retry started", unlock: "Tests unlocked", merged: `${card.key} marked merged. Cards waiting on it start shortly.`, delete: "Card deleted" }[what], "ok");
+      toast({ cancel: "Run cancelled", retry: "Retry started", unlock: "Tests unlocked", merged: `${card.key} marked merged. Cards waiting on it start shortly.`, rebase: `Rebasing ${card.key}; the card's thread says how it went.`, delete: "Card deleted" }[what], "ok");
       if (what !== "delete") {
         qc.invalidateQueries({ queryKey: qk.cardEvents(card.id) });
         return;
@@ -498,6 +499,11 @@ function CardMenu({ card, onEdit, onDeleted }: { card: Card; onEdit: () => void;
             <MenuItem hint="Let the Implementer change the Test Author's contract tests." onClick={() => run("unlock")}>
               Unlock tests
             </MenuItem>
+            {awaitsMerge(card) && (
+              <MenuItem hint="Rebase onto the latest default branch, run CI and push again. Conflicts or failing CI send the card back to Verifying." onClick={() => run("rebase")}>
+                Rebase onto default branch
+              </MenuItem>
+            )}
             {awaitsMerge(card) && (
               <MenuItem
                 hint="For a merge the check cannot see, or a pull request you closed because the work is no longer needed."

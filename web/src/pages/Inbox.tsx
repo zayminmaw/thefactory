@@ -22,6 +22,7 @@ const GATE_TONE: Record<GateKind, Tone> = {
   escalation: "err",
   setup_approval: "accent",
   merge_blocked: "warn",
+  pr_feedback: "info",
 };
 
 export function Inbox() {

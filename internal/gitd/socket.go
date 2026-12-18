@@ -149,3 +149,8 @@ func (c *Client) CheckRemote(ctx context.Context, upstream string) (RemoteCheck,
 	r, err := c.call(ctx, Request{Op: "check_remote", Upstream: upstream})
 	return val(r.Remote, err)
 }
+
+func (c *Client) PRFeedback(ctx context.Context, upstream string, number int, since string) ([]FeedbackItem, error) {
+	r, err := c.call(ctx, Request{Op: "pr_feedback", Upstream: upstream, Number: number, Since: since})
+	return r.Feedback, err
+}

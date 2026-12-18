@@ -488,6 +488,8 @@ type ProjectPatch struct {
 	RepoURL      *string `json:"repo_url"`
 	AutoMergeLow *bool   `json:"auto_merge_low"`
 	DarkFactory  *bool   `json:"dark_factory"`
+	// PRFeedback: ask (open a gate) or auto (rework at once) on new PR feedback.
+	PRFeedback *string `json:"pr_feedback"`
 }
 
 // checkMergeSwitches refuses to turn auto-merge or dark factory mode on
@@ -542,6 +544,9 @@ func (e *Engine) PatchProject(ctx context.Context, id int64, pp ProjectPatch) (*
 	if err := e.checkMergeSwitches(ctx, id, pp); err != nil {
 		return nil, err
 	}
+	if pp.PRFeedback != nil && *pp.PRFeedback != store.PRFeedbackAsk && *pp.PRFeedback != store.PRFeedbackAuto {
+		return nil, invalid("pr_feedback must be %s or %s", store.PRFeedbackAsk, store.PRFeedbackAuto)
+	}
 	var turnedDark bool
 	p, err := e.updateProject(ctx, id, func(p *store.Project) {
 		if pp.DefaultBranch != nil && *pp.DefaultBranch != "" {
@@ -559,6 +564,9 @@ func (e *Engine) PatchProject(ctx context.Context, id int64, pp ProjectPatch) (*
 		if pp.DarkFactory != nil {
 			turnedDark = *pp.DarkFactory && !p.Settings.DarkFactory
 			p.Settings.DarkFactory = *pp.DarkFactory
+		}
+		if pp.PRFeedback != nil {
+			p.Settings.PRFeedback = *pp.PRFeedback
 		}
 	})
 	if err == nil && turnedDark {

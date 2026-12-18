@@ -39,7 +39,15 @@ type ProjectSettings struct {
 	// factory.yaml, so no committed change can turn them on.
 	AutoMergeLow bool `json:"auto_merge_low"`
 	DarkFactory  bool `json:"dark_factory"`
+	// PRFeedback is what new feedback on a factory PR does: PRFeedbackAsk
+	// ("" too) opens a gate, PRFeedbackAuto reworks the card at once.
+	PRFeedback string `json:"pr_feedback"`
 }
+
+const (
+	PRFeedbackAsk  = "ask"
+	PRFeedbackAuto = "auto"
+)
 
 type AC struct {
 	ID     int64  `json:"id"`
@@ -94,6 +102,9 @@ type Card struct {
 	PRURL            string            `json:"pr_url"`
 	AutoMerge        bool              `json:"auto_merge"`
 	MergeWaitSince   int64             `json:"merge_wait_since"`
+	RefreshCount     int               `json:"refresh_count"`    // rebases the factory started on its own
+	FeedbackRounds   int               `json:"feedback_rounds"`  // reworks started by PR feedback
+	FeedbackSeenAt   string            `json:"feedback_seen_at"` // newest PR feedback handled (GitHub time)
 	StageAttempt     int               `json:"stage_attempt"`
 	Hint             string            `json:"hint"`
 	DoneAt           *int64            `json:"done_at"`
@@ -119,7 +130,7 @@ const cardCols = `id, project_id, key, title, description, type, priority, label
  risk_tier, planner_tier, rule_tier, risk_reasons_json, blocked_by_json, backend_overrides_json, run_state, held_for,
  spec_requested, return_column, review_round, allow_protected, test_author, is_draft, kind, branch, worktree_path,
  pushed_sha, merged, preview_port, stage_attempt, hint, done_at, created_at, updated_at,
- pr_number, pr_url, auto_merge, merge_wait_since`
+ pr_number, pr_url, auto_merge, merge_wait_since, refresh_count, feedback_rounds, feedback_seen_at`
 
 type scanner interface{ Scan(...any) error }
 
@@ -132,7 +143,7 @@ func scanCard(sc scanner) (*Card, error) {
 		&c.RiskTier, &c.PlannerTier, &c.RuleTier, &reasons, &blocked, &overrides, &c.RunState, &c.HeldFor,
 		&c.SpecRequested, &c.ReturnColumn, &c.ReviewRound, &c.AllowProtected, &ta, &c.IsDraft, &c.Kind, &c.Branch, &c.WorktreePath,
 		&c.PushedSHA, &c.Merged, &c.PreviewPort, &c.StageAttempt, &c.Hint, &done, &c.CreatedAt, &c.UpdatedAt,
-		&c.PRNumber, &c.PRURL, &c.AutoMerge, &c.MergeWaitSince)
+		&c.PRNumber, &c.PRURL, &c.AutoMerge, &c.MergeWaitSince, &c.RefreshCount, &c.FeedbackRounds, &c.FeedbackSeenAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -187,6 +198,9 @@ func scanProject(sc scanner) (*Project, error) {
 		return nil, err
 	}
 	json.Unmarshal([]byte(settings), &p.Settings)
+	if p.Settings.PRFeedback == "" {
+		p.Settings.PRFeedback = PRFeedbackAsk // projects from before the setting
+	}
 	if p.Settings.ColumnModes == nil {
 		p.Settings.ColumnModes = map[string]string{}
 	}
@@ -476,12 +490,12 @@ func (s *Store) UpdateCard(ctx context.Context, c *Card) error {
 		risk_tier=?, planner_tier=?, rule_tier=?, risk_reasons_json=?, blocked_by_json=?, backend_overrides_json=?, run_state=?, held_for=?,
 		spec_requested=?, return_column=?, review_round=?, allow_protected=?, test_author=?, is_draft=?, kind=?, branch=?, worktree_path=?,
 		pushed_sha=?, merged=?, preview_port=?, stage_attempt=?, hint=?, done_at=?, updated_at=?,
-		pr_number=?, pr_url=?, auto_merge=?, merge_wait_since=? WHERE id=?`,
+		pr_number=?, pr_url=?, auto_merge=?, merge_wait_since=?, refresh_count=?, feedback_rounds=?, feedback_seen_at=? WHERE id=?`,
 		c.Title, c.Description, c.Type, c.Priority, mustJSON(nonNil(c.Labels)), c.Column, c.Position,
 		c.RiskTier, c.PlannerTier, c.RuleTier, mustJSON(nonNil(c.RiskReasons)), mustJSON(nonNil(uniqueIDs(c.BlockedBy))), mustJSON(nonNilM(c.BackendOverrides)), c.RunState, c.HeldFor,
 		c.SpecRequested, c.ReturnColumn, c.ReviewRound, c.AllowProtected, ta, c.IsDraft, c.Kind, c.Branch, c.WorktreePath,
 		c.PushedSHA, c.Merged, c.PreviewPort, c.StageAttempt, c.Hint, c.DoneAt, c.UpdatedAt,
-		c.PRNumber, c.PRURL, c.AutoMerge, c.MergeWaitSince, c.ID)
+		c.PRNumber, c.PRURL, c.AutoMerge, c.MergeWaitSince, c.RefreshCount, c.FeedbackRounds, c.FeedbackSeenAt, c.ID)
 	return err
 }
 

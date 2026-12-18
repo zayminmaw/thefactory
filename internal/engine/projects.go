@@ -91,7 +91,7 @@ func (e *Engine) CreateProject(ctx context.Context, np NewProject) (*store.Proje
 	}
 	p := &store.Project{Name: np.Name, KeyPrefix: strings.ToUpper(np.KeyPrefix), RepoURL: np.RepoURL, SourcePath: np.SourcePath,
 		DefaultBranch: np.DefaultBranch, ClonePath: e.WS.RepoPath(np.Name), Status: "cloning",
-		Settings: store.ProjectSettings{Greenfield: np.Greenfield, ColumnModes: map[string]string{}}}
+		Settings: store.ProjectSettings{Greenfield: np.Greenfield, ColumnModes: map[string]string{}, PRFeedback: store.PRFeedbackAsk}}
 	if err := e.Store.CreateProject(ctx, p); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return nil, invalid("a project named %s exists", np.Name)
@@ -626,6 +626,11 @@ func (e *Engine) mergeCheck(ctx context.Context, p *store.Project, cards []*stor
 			res.Merged = append(res.Merged, c.Key)
 		} else {
 			res.Waiting = append(res.Waiting, c.Key)
+			if err == nil && c.PRNumber > 0 && remoteKind(p) == "github" {
+				if ferr := e.checkFeedback(ctx, p, c); ferr != nil && !errors.Is(ferr, context.Canceled) {
+					e.Log.Warn("pull request feedback: read", "card", c.Key, "err", ferr)
+				}
+			}
 		}
 	}
 	return res, nil

@@ -528,6 +528,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cards/{id}/rebase": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Rebase a pushed, unmerged Done card onto the latest default branch in the background (docs/github.md › Keeping the branch current). Clean and green, it is pushed again and its PR follows; conflicts or failing CI send it back to Verifying. The card's thread reports the outcome. */
+        post: operations["rebaseCard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cards/{id}/pr": {
         parameters: {
             query?: never;
@@ -935,6 +954,11 @@ export interface components {
             auto_merge_low: boolean;
             /** @description No plan or push approvals, every tier auto-merges, the Answerer takes most agent questions (docs/github.md) */
             dark_factory: boolean;
+            /**
+             * @description New feedback on a factory PR: ask opens a gate in Needs you; auto reworks the card at once (docs/github.md › Pull request feedback)
+             * @enum {string}
+             */
+            pr_feedback: "ask" | "auto";
         };
         Project: {
             /** Format: int64 */
@@ -1001,6 +1025,8 @@ export interface components {
             repo_url?: string;
             auto_merge_low?: boolean;
             dark_factory?: boolean;
+            /** @enum {string} */
+            pr_feedback?: "ask" | "auto";
         };
         AC: {
             /** Format: int64 */
@@ -1075,6 +1101,12 @@ export interface components {
              * @description When the merge watcher started waiting on checks; 0 when not waiting
              */
             merge_wait_since: number;
+            /** @description Rebases the factory started on its own after the push (at most 2, then Needs you) */
+            refresh_count: number;
+            /** @description Reworks started by pull request feedback (at most 3 on their own) */
+            feedback_rounds: number;
+            /** @description GitHub's time of the newest PR feedback already handled; empty before a PR */
+            feedback_seen_at: string;
         };
         NewCard: {
             title: string;
@@ -1296,7 +1328,7 @@ export interface components {
             /** Format: int64 */
             card_id: number | null;
             /** @enum {string} */
-            kind: "spec_questions" | "plan_approval" | "push_approval" | "fixer_exhausted" | "review_exhausted" | "memory_proposal" | "escalation" | "setup_approval" | "merge_blocked";
+            kind: "spec_questions" | "plan_approval" | "push_approval" | "fixer_exhausted" | "review_exhausted" | "memory_proposal" | "escalation" | "setup_approval" | "merge_blocked" | "pr_feedback";
             /** @enum {string} */
             status: "open" | "approved" | "rejected";
             return_column: string;
@@ -2556,6 +2588,30 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description ok */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ok"];
+                };
+            };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    rebaseCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description started */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -300,6 +300,9 @@ func (e *Engine) openPR(ctx context.Context, c *store.Card, p *store.Project, pu
 		return
 	}
 	c.PRNumber, c.PRURL = pr.Number, pr.URL
+	if c.FeedbackSeenAt == "" {
+		c.FeedbackSeenAt = feedbackStart()
+	}
 	why := autoMergeReason(p, c)
 	c.AutoMerge = why != ""
 	msg := fmt.Sprintf("%s\nOpened pull request #%d: %s", pushed, pr.Number, pr.URL)
@@ -364,6 +367,9 @@ func (e *Engine) watchMerges(ctx context.Context) {
 // changed meanwhile.
 func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.Card) error {
 	up := e.wsProject(p).Upstream
+	if e.isRefreshing(seen.ID) {
+		return nil
+	}
 	pr, prErr := e.Pusher.GetPR(ctx, up, seen.PRNumber, true)
 	unlock := e.lockCard(seen.ID)
 	defer unlock()
@@ -400,14 +406,19 @@ func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.C
 	case pr.Mergeable == nil || pr.MergeableState == "unknown" || pr.MergeableState == "":
 		return e.mergeWait(ctx, c, "GitHub is still working out whether it can merge")
 	case pr.MergeableState == "dirty":
-		return e.mergeBlocked(ctx, c, "the branch conflicts with "+p.DefaultBranch)
+		return e.autoRefresh(ctx, c, "the branch conflicts with "+p.DefaultBranch)
 	case pr.MergeableState == "behind":
-		return e.mergeBlocked(ctx, c, "branch protection needs the branch up to date with "+p.DefaultBranch)
+		return e.autoRefresh(ctx, c, "branch protection needs the branch up to date with "+p.DefaultBranch)
 	case pr.MergeableState == "blocked":
 		return e.mergeBlocked(ctx, c, "branch protection blocks the merge (a required review or check)")
 	case pr.MergeableState == "unstable" && pr.CheckRunsHidden:
 		// GitHub's merge state is the only view of the check runs then.
 		return e.mergeWait(ctx, c, "GitHub reports a check failing or still running (the token cannot read check runs, so their names are not known)")
+	}
+	// Never merge a change tested only against an older default branch:
+	// rebase and test it again first (docs/github.md › Keeping the branch current).
+	if e.baseMoved(ctx, p, c) {
+		return e.autoRefresh(ctx, c, p.DefaultBranch+" moved since the push")
 	}
 	method := e.projectConfig(p, e.WS.RepoPath(p.Name)).Merge.Method
 	merged, err := e.Pusher.MergePR(ctx, up, pr.Number, c.PushedSHA, method, fmt.Sprintf("%s (#%d)", prTitle(c), pr.Number))

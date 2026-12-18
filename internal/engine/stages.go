@@ -1088,32 +1088,33 @@ func (e *Engine) sendBack(ctx context.Context, cardID, gen int64, cfg config.Pro
 // ---------------------------------------------------------------- Verifying
 
 // rebase puts the branch on the latest default branch (the caller has just
-// synced). On conflict the Implementer gets one try; otherwise Needs you.
-func (e *Engine) rebase(ctx context.Context, se *stageEnv, gen int64) error {
+// synced). On conflict the Implementer gets one try; resolved reports that
+// it succeeded. If it fails, the card goes to Needs you.
+func (e *Engine) rebase(ctx context.Context, se *stageEnv, gen int64) (resolved bool, err error) {
 	if !se.hasCommits {
-		return nil
+		return false, nil
 	}
 	base := se.base()
 	if _, err := e.Runner.Git(ctx, se.wt, "rebase", "-q", base); err == nil {
-		return nil
+		return false, nil
 	}
 	e.Runner.Git(ctx, se.wt, "rebase", "--abort")
 	plan, err := e.planSection(ctx, se.card.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, err = e.runAgent(ctx, agentReq{Card: se.card, Project: se.proj, Cfg: se.cfg, Role: RoleImplementer, Dir: se.wt,
 		Prompt:   fmt.Sprintf("Rebase this branch onto %s with `git rebase %s`, resolve every conflict keeping both sides' intent, and finish the rebase. Do not push.", base, base),
 		Sections: []section{plan}})
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, statErr := os.Stat(filepath.Join(e.WS.RepoPath(se.proj.Name), ".git", "worktrees", se.card.Key, "rebase-merge"))
 	if _, err := e.Runner.Git(ctx, se.wt, "merge-base", "--is-ancestor", base, "HEAD"); err == nil && statErr != nil {
-		return nil
+		return true, nil
 	}
 	e.Runner.Git(ctx, se.wt, "rebase", "--abort")
-	return e.stop(ctx, se.card.ID, gen, "escalation", board.Verifying, "rebase onto "+base+" has conflicts the Implementer could not resolve", nil)
+	return false, e.stop(ctx, se.card.ID, gen, "escalation", board.Verifying, "rebase onto "+base+" has conflicts the Implementer could not resolve", nil)
 }
 
 func (e *Engine) reportsDir(se *stageEnv, label string) string {
@@ -1129,8 +1130,18 @@ func (e *Engine) stageVerifying(ctx context.Context, cardID, gen int64) error {
 		return err
 	}
 	// 1. Rebase on the latest default branch (ensureWorktree just synced).
-	if err := e.rebase(ctx, se, gen); err != nil {
+	// Conflicts the Implementer resolved are new code nobody reviewed: the
+	// card goes back through Review, and the next Verifying rebase is a no-op.
+	resolved, err := e.rebase(ctx, se, gen)
+	if err != nil {
 		return err
+	}
+	if resolved {
+		return e.apply(ctx, cardID, gen, func(c *store.Card, p *store.Project) error {
+			c.ReviewRound = 0
+			e.note(ctx, c.ID, "system", "note", "The Implementer resolved rebase conflicts with "+se.base()+": the Reviewer looks at the change again.")
+			return e.move(ctx, c, board.Review, "system", "rebase conflicts resolved; reviewing again")
+		})
 	}
 	cfg, err := e.loadProjectConfig(se.proj, se.wt)
 	if err != nil {

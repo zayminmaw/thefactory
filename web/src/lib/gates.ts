@@ -73,6 +73,14 @@ export function gateButtons(kind: GateKind): GateButton[] {
         b("Try merge again", "approve", "", "Fix the cause on GitHub first; the factory tries the merge again", { primary: true }),
         b("I'll merge it", "reject", "", "Turn auto-merge off for this card; you merge the pull request on GitHub"),
       ];
+    case "pr_feedback":
+      return [
+        b("Send to the factory", "approve", "", "Back to Building with this feedback and your note; the next push updates the pull request", {
+          primary: true,
+          usesNote: true,
+        }),
+        b("Ignore", "reject", "", "Leave the card in Done; the pull request stays as it is"),
+      ];
     default:
       return [b("Approve", "approve", "", "Approve", { primary: true }), b("Reject", "reject", "", "Reject", { danger: true })];
   }
@@ -101,6 +109,8 @@ export function gateEvidence(kind: GateKind): Evidence[] {
       return ["setup", "diff"];
     case "merge_blocked":
       return ["card", "diff", "ci", "review"];
+    case "pr_feedback":
+      return ["card", "thread", "diff"];
     default:
       return ["card"];
   }
@@ -116,6 +126,7 @@ export const GATE_LABEL: Record<GateKind, string> = {
   escalation: "Escalation",
   setup_approval: "Setup approval",
   merge_blocked: "Merge blocked",
+  pr_feedback: "PR feedback",
 };
 
 /**

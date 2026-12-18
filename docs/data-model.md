@@ -41,7 +41,7 @@ The full contract is `api/openapi.yaml`; the board's TypeScript client is genera
 - `GET/PUT /api/projects/{id}/setup`, `POST /api/projects/{id}/baseline`, `PUT /api/projects/{id}/columns/{column}/mode`
 - `GET/POST/DELETE /api/projects/{id}/run` (the Run page: status, start with `{card_id}` or null for the default branch, stop), `GET /api/projects/{id}/run/logs?service=` (one log; `setup` is the run's own steps)
 - `GET /api/projects/{id}/remote` (where pushes go, the folder's `origin`, the GitHub repo), `POST /api/projects/{id}/remote/test`; connecting sets `repo_url` with `PATCH /api/projects/{id}`, which also takes `auto_merge_low` and `dark_factory`
-- `GET /api/cards/{id}/pr` (PR number, URL, merge state, and the pre-filled compare link)
+- `GET /api/cards/{id}/pr` (PR number, URL, merge state, and the pre-filled compare link), `POST /api/cards/{id}/rebase` (rebase a pushed card onto the default branch, see [GitHub](github.md#keeping-the-branch-current))
 - `GET/PUT/DELETE /api/github/token` (status only: login and expiry; PUT takes the token once)
 - `GET /api/projects/{id}/metrics`, `GET/PATCH /api/settings`, `GET /api/terminal` (WebSocket sign-in terminal, the fallback to the command each backend reports in `sign_in`)
 

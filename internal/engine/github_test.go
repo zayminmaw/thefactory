@@ -32,9 +32,11 @@ type fakeHub struct {
 	merges   []string
 	noToken  bool
 	openErrs int
-	hidden   bool  // the token cannot read check runs
-	getErr   error // GetPR fails with it
-	listed   int   // MergedPRs calls
+	hidden   bool                // the token cannot read check runs
+	getErr   error               // GetPR fails with it
+	listed   int                 // MergedPRs calls
+	branches map[int]string      // PR number -> head branch
+	feedback []gitd.FeedbackItem // returned by PRFeedback, filtered by since
 }
 
 func (f *fakeHub) up(u string) string {
@@ -48,8 +50,31 @@ func (f *fakeHub) Sync(ctx context.Context, project, upstream string) error {
 	return f.Service.Sync(ctx, project, f.up(upstream))
 }
 
+// Push pushes and, as GitHub does, moves an open PR's head with its branch.
 func (f *fakeHub) Push(ctx context.Context, project, upstream, workRepo, branch string) (string, error) {
-	return f.Service.Push(ctx, project, f.up(upstream), workRepo, branch)
+	sha, err := f.Service.Push(ctx, project, f.up(upstream), workRepo, branch)
+	if err == nil {
+		f.mu.Lock()
+		for n, b := range f.branches {
+			if pr := f.prs[n]; b == branch && pr.State == "open" {
+				pr.HeadSHA = sha
+			}
+		}
+		f.mu.Unlock()
+	}
+	return sha, err
+}
+
+func (f *fakeHub) PRFeedback(_ context.Context, _ string, _ int, since string) ([]gitd.FeedbackItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []gitd.FeedbackItem
+	for _, it := range f.feedback {
+		if it.At > since {
+			out = append(out, it)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeHub) TokenStatus(context.Context) (gitd.TokenStatus, error) {
@@ -70,7 +95,13 @@ func (f *fakeHub) OpenPR(ctx context.Context, upstream, branch, base, title, bod
 	if err != nil {
 		return gitd.PR{}, err
 	}
+	for n, b := range f.branches {
+		if pr := f.prs[n]; b == branch && pr.State == "open" {
+			return *pr, nil // GitHub refuses a second open PR for a branch
+		}
+	}
 	n := len(f.prs) + 1
+	f.branches[n] = branch
 	pr := &gitd.PR{Number: n, URL: fmt.Sprintf("https://github.com/o/demo/pull/%d", n), State: "open", HeadSHA: strings.TrimSpace(head)}
 	f.prs[n] = pr
 	return *pr, nil
@@ -116,7 +147,7 @@ func (f *fakeHub) MergePR(_ context.Context, _ string, n int, sha, method, title
 func newHubHarness(t *testing.T, handler func(backend.RunSpec) *backend.Result) (*harness, *fakeHub) {
 	var hub *fakeHub
 	h := newHarnessWith(t, handler, func(s *gitd.Service, src string) gitd.Pusher {
-		hub = &fakeHub{Service: s, local: src, prs: map[int]*gitd.PR{}, checks: "success", state: "clean"}
+		hub = &fakeHub{Service: s, local: src, prs: map[int]*gitd.PR{}, branches: map[int]string{}, checks: "success", state: "clean"}
 		return hub
 	})
 	return h, hub

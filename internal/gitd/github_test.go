@@ -50,6 +50,9 @@ type fakeAPI struct {
 	headRef string
 	calls   map[string]int // "GET /path" -> requests, 304s included
 	unmod   int            // answers sent as 304 Not Modified
+	// PR 7's feedback.
+	reviews, inline, comments []map[string]any
+	since                     []string // the since parameter of each comment read
 }
 
 // count returns how many requests hit method and path since the last reset.
@@ -152,6 +155,14 @@ func (f *fakeAPI) handler(t *testing.T) http.Handler {
 			f.pulls[7]["merged"] = true
 			f.pulls[7]["state"] = "closed"
 			send(map[string]any{"merged": true})
+		case p == "/repos/o/r/pulls/7/reviews":
+			send(nonNilList(f.reviews))
+		case p == "/repos/o/r/pulls/7/comments":
+			f.since = append(f.since, r.URL.Query().Get("since"))
+			send(nonNilList(f.inline))
+		case p == "/repos/o/r/issues/7/comments":
+			f.since = append(f.since, r.URL.Query().Get("since"))
+			send(nonNilList(f.comments))
 		case strings.HasSuffix(p, "/check-runs") && f.runsErr != "":
 			w.WriteHeader(403)
 			send(map[string]string{"message": f.runsErr})
@@ -331,5 +342,70 @@ func TestReachReason(t *testing.T) {
 	gitErr := errors.New("git -c core.hooksPath=/dev/null ls-remote --symref -- https://github.com/o/r.git HEAD: exit status 128: fatal: could not read Username for 'https://github.com': terminal prompts disabled")
 	if got := s.reachReason("https://github.com/o/r.git", gitErr); !strings.Contains(got, "no GitHub token is set") {
 		t.Fatalf("github, no token: %s", got)
+	}
+}
+
+func nonNilList(l []map[string]any) []map[string]any {
+	if l == nil {
+		return []map[string]any{}
+	}
+	return l
+}
+
+func TestPRFeedback(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeAPI{pulls: map[int]map[string]any{}}
+	srv := httptest.NewServer(f.handler(t))
+	defer srv.Close()
+	s := &Service{Dir: t.TempDir(), APIBase: srv.URL}
+	if _, err := s.SetToken(ctx, "good"); err != nil {
+		t.Fatal(err)
+	}
+	up := "https://github.com/o/r.git"
+	user := func(login, typ string) map[string]any { return map[string]any{"login": login, "type": typ} }
+	f.reviews = []map[string]any{
+		{"user": user("ana", "User"), "state": "APPROVED", "body": "ship it", "submitted_at": "2026-12-18T10:05:00Z"},
+		{"user": user("ana", "User"), "state": "CHANGES_REQUESTED", "body": "Handle the empty title.", "html_url": "u1", "submitted_at": "2026-12-18T10:04:00Z"},
+		{"user": user("ana", "User"), "state": "COMMENTED", "body": "", "submitted_at": "2026-12-18T10:03:00Z"},
+		{"user": user("bo", "User"), "state": "CHANGES_REQUESTED", "body": "old", "submitted_at": "2026-12-18T09:00:00Z"},
+	}
+	f.inline = []map[string]any{
+		{"user": user("ana", "User"), "body": "Off by one here.", "path": "src/a.js", "line": 12, "html_url": "u2", "created_at": "2026-12-18T10:03:00Z"},
+		{"user": user("ana", "User"), "body": "outdated", "path": "src/b.js", "line": nil, "original_line": 4, "html_url": "u3", "created_at": "2026-12-18T10:02:00Z"},
+	}
+	f.comments = []map[string]any{
+		{"user": user("coderabbit", "Bot"), "body": "Summary...", "html_url": "u4", "created_at": "2026-12-18T10:06:00Z"},
+		{"user": user("ana", "User"), "body": "   ", "created_at": "2026-12-18T10:07:00Z"},
+	}
+	items, err := s.PRFeedback(ctx, up, 7, "2026-12-18T10:00:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, it := range items {
+		got = append(got, fmt.Sprintf("%s %s %v %s %s:%d %s", it.Kind, it.Author, it.Bot, it.State, it.Path, it.Line, it.Body))
+	}
+	want := []string{
+		"inline ana false  src/b.js:4 outdated",
+		"inline ana false  src/a.js:12 Off by one here.",
+		"review ana false changes_requested :0 Handle the empty title.",
+		"comment coderabbit true  :0 Summary...",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("feedback:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if len(f.since) != 2 || f.since[0] != "2026-12-18T10:00:00Z" {
+		t.Fatalf("since %v", f.since)
+	}
+	// Unchanged answers come back as 304s, which GitHub does not count.
+	f.reset()
+	if _, err := s.PRFeedback(ctx, up, 7, "2026-12-18T10:00:00Z"); err != nil || f.unmod != 3 {
+		t.Fatalf("second read: %v, %d not-modified", err, f.unmod)
+	}
+	if _, err := s.PRFeedback(ctx, up, 7, "yesterday"); err == nil {
+		t.Fatal("a bad since was accepted")
+	}
+	if all, _ := s.PRFeedback(ctx, up, 7, ""); len(all) != 5 {
+		t.Fatalf("all feedback: %d items", len(all))
 	}
 }

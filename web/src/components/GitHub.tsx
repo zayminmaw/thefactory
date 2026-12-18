@@ -214,7 +214,7 @@ export function RemotePanel({ project }: { project: Project }) {
   );
 }
 
-/** Auto-merge for low tier and dark factory mode. */
+/** Auto-merge for low tier, dark factory mode, and what PR feedback does. */
 export function MergingPanel({ project }: { project: Project }) {
   const pid = project.id;
   const toast = useToast();
@@ -223,6 +223,8 @@ export function MergingPanel({ project }: { project: Project }) {
   const patch = usePatchProject(pid, {
     onSuccess: (_p, body) => {
       if (body.dark_factory !== undefined) toast(body.dark_factory ? "Dark factory mode is on" : "Dark factory mode is off", body.dark_factory ? "info" : "ok");
+      if (body.pr_feedback !== undefined)
+        toast(body.pr_feedback === "auto" ? "New PR feedback now reworks cards automatically" : "New PR feedback now waits for you in Needs you", "ok");
     },
   });
   const s = project.settings;
@@ -232,7 +234,10 @@ export function MergingPanel({ project }: { project: Project }) {
   const blocked = !!remote.data && !remote.data.can_merge;
   const whyBlocked = blocked ? `The factory cannot merge yet: ${remote.data?.cant_merge}` : undefined;
   return (
-    <Panel title="Merging" description="Which pull requests the factory merges itself, once GitHub's checks pass. The method comes from factory.yaml (merge.method, default squash).">
+    <Panel
+      title="Merging"
+      description="Which pull requests the factory merges itself, once GitHub's checks pass, and what it does with feedback on them. The method comes from factory.yaml (merge.method, default squash)."
+    >
       <div className="flex flex-col gap-4">
         {blocked && (
           <Callout tone="warn" icon={<IconAlert />}>
@@ -252,6 +257,22 @@ export function MergingPanel({ project }: { project: Project }) {
               </>
             }
           />
+        </div>
+        <div className="flex flex-col gap-1">
+          <Switch
+            checked={s.pr_feedback === "auto"}
+            onChange={(v) => patch.mutate({ pr_feedback: v ? "auto" : "ask" })}
+            label={
+              <>
+                <b className="font-semibold text-ink">Rework cards on pull request feedback automatically.</b> Off: new reviews and comments wait for
+                you in Needs you.
+              </>
+            }
+          />
+          <p className="pl-11 text-xs text-ink-muted">
+            On, any review or comment on a factory pull request (yours, a teammate's or a bot's) sends the card back to Building with the feedback, at most
+            three times per card; then it asks you. Anyone who can comment on the repository can then make agents run.
+          </p>
         </div>
         <div className="flex flex-col gap-2 rounded-lg border border-line p-3">
           <div className="flex items-center gap-3">

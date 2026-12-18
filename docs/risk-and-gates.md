@@ -41,6 +41,7 @@ A line that only moved (the same pattern removed elsewhere in the file) does not
 | Fixer exhausted | Building | Give a hint and retry, take over by hand, or close |
 | Review rounds exhausted | Review | Overrule the Reviewer, add a hint, or close |
 | Memory proposal | Librarian | Accept (opens a PR or commits), edit, or reject |
+| PR feedback | The merge check, on new reviews or comments on a factory PR (when the project does not rework automatically) | Send to the factory (back to Building with the feedback and a note), or ignore |
 | Merge blocked | The merge watcher, for an auto-merge PR | Try the merge again, or take the merge over (auto-merge off for the card) |
 
 Every gate shows the evidence on one screen: the card, the plan, the diff, CI output, review findings, the Playwright report and the preview link. Nothing reaches the default branch except through a PR. The user merges it, so their own review is the final gate, except for low-tier PRs in a project with auto-merge on, and for every PR in dark factory mode, which also skips plan and push approval and sends most agent questions to the Answerer ([GitHub](github.md#dark-factory-mode)).
