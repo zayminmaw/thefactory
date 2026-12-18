@@ -31,6 +31,8 @@ Your plan (link `factory-skills/` into `.claude/skills/`) works, with three addi
 
 Use **symlinks, not copies**. `/opt/factory/factory-skills` is part of the image and read-only, so an agent cannot edit the factory's skills. A project can override a factory skill by adding `.factory/skills/factory-<name>/`; the workspace manager links the override instead.
 
+Card worktrees get the links when they are created. The roles that run in the clone itself (Spec Checker, Onboarding, Ticket Writer) get them linked into `repo/` before each run. The CLI lists the skills it loaded when it starts. If the role's skill is missing from that list, the run fails with a message saying so, rather than going on with only the context pack.
+
 Skill layout in the factory repo:
 
 ```

@@ -54,7 +54,8 @@ func newHarness(t *testing.T, handler func(backend.RunSpec) *backend.Result) *ha
 	git(t, src, "commit", "-q", "-m", "init")
 
 	skills := filepath.Join(root, "skills")
-	for _, s := range []string{"factory-implement", "factory-review"} {
+	for _, def := range roles {
+		s := def.Skill
 		os.MkdirAll(filepath.Join(skills, s), 0o755)
 		os.WriteFile(filepath.Join(skills, s, "SKILL.md"), []byte("---\nname: "+s+"\ndescription: x\n---\n"), 0o644)
 	}
@@ -240,6 +241,23 @@ func TestFixerLoopAndMediumPushGate(t *testing.T) {
 	if h.card(c.ID).Column != board.Done {
 		t.Fatal("not done after push approval")
 	}
+}
+
+// A role whose skill the CLI did not load fails its run instead of
+// improvising from the context pack.
+func TestRunFailsWhenSkillNotLoaded(t *testing.T) {
+	h := newHarness(t, nil)
+	os.RemoveAll(filepath.Join(h.e.WS.SkillsDir, "factory-spec-check"))
+	c := h.newCard(h.project(), "No skill")
+	h.waitFor("failed spec check", func() bool {
+		runs, _ := h.e.Store.ListRuns(h.ctx, c.ID)
+		for _, r := range runs {
+			if r.Role == RoleSpecChecker && r.Status == "failed" && strings.Contains(r.Error, "did not load the factory-spec-check skill") {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func TestSpecQuestionsAndProtectedPaths(t *testing.T) {

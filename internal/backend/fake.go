@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -43,7 +44,7 @@ func (f *Fake) Run(ctx context.Context, spec RunSpec) (<-chan Event, error) {
 	ch := make(chan Event, 8)
 	go func() {
 		defer close(ch)
-		ch <- Event{Kind: EvInit, Model: "fake-" + spec.Model, Skills: []string{spec.Skill}}
+		ch <- Event{Kind: EvInit, Model: "fake-" + spec.Model, Skills: linkedSkills(spec.Worktree)}
 		if f.Delay > 0 {
 			select {
 			case <-time.After(f.Delay):
@@ -66,6 +67,18 @@ func (f *Fake) Run(ctx context.Context, spec RunSpec) (<-chan Event, error) {
 		ch <- Event{Kind: EvResult, Result: res}
 	}()
 	return ch, nil
+}
+
+// linkedSkills reports the skills linked in dir, as a real CLI lists what it
+// found at startup. The bundled stand-in keeps the list non-empty, as it is
+// for the real CLIs.
+func linkedSkills(dir string) []string {
+	out := []string{"fake-bundled"}
+	ents, _ := os.ReadDir(filepath.Join(dir, ".claude", "skills"))
+	for _, e := range ents {
+		out = append(out, e.Name())
+	}
+	return out
 }
 
 func ok(v any) *Result {
