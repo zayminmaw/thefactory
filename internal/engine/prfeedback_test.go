@@ -48,8 +48,7 @@ func TestRefreshWhenBaseMovesThenMerges(t *testing.T) {
 	first := h.pushedWithPR(c.ID).PushedSHA
 
 	commitOnMain(t, h.src, "other.txt", "other\n")
-	h.e.checkMerged(h.ctx) // syncs the clone: origin/main moved
-	h.e.watchMerges(h.ctx)
+	h.e.watchMerges(h.ctx) // fetches before merging, sees main moved
 	h.waitFor("rebased and pushed", func() bool { return h.card(c.ID).PushedSHA != first && !h.e.isRefreshing(c.ID) })
 	got := h.card(c.ID)
 	if got.RefreshCount != 1 || got.Column != board.Done || !got.AutoMerge || !h.threadHas(c.ID, "CI passed, pushed") {

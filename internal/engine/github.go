@@ -371,6 +371,13 @@ func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.C
 		return nil
 	}
 	pr, prErr := e.Pusher.GetPR(ctx, up, seen.PRNumber, true)
+	if prErr == nil && pr.State == "open" && pr.MergeableState == "clean" {
+		// About to merge: fetch, so the base-moved check below sees the
+		// default branch as it is now, not as of the last merge check.
+		if _, err := e.sync(ctx, p); err != nil {
+			return e.mergeWaitLocked(ctx, seen.ID, seen, "could not fetch the default branch: "+err.Error())
+		}
+	}
 	unlock := e.lockCard(seen.ID)
 	defer unlock()
 	c, err := e.Store.GetCard(ctx, seen.ID)
@@ -433,6 +440,17 @@ func (e *Engine) watchMerge(ctx context.Context, p *store.Project, seen *store.C
 }
 
 func short(sha string) string { return sha[:min(12, len(sha))] }
+
+// mergeWaitLocked is mergeWait for a caller that does not hold the lock.
+func (e *Engine) mergeWaitLocked(ctx context.Context, id int64, seen *store.Card, why string) error {
+	unlock := e.lockCard(id)
+	defer unlock()
+	c, err := e.Store.GetCard(ctx, id)
+	if err != nil || c.Column != board.Done || c.Merged || !c.AutoMerge || c.PushedSHA != seen.PushedSHA {
+		return err
+	}
+	return e.mergeWait(ctx, c, why)
+}
 
 // mergeWait keeps waiting, up to mergeWaitLimit, then asks the human.
 func (e *Engine) mergeWait(ctx context.Context, c *store.Card, why string) error {
