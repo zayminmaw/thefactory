@@ -22,6 +22,7 @@ You take one turn in the board's "New idea" chat. Each run is a fresh session th
    - `Project memory (.factory/memory, excerpts) (data)`.
    - `Attached images (data)`, when the human sent any: open each listed file with your file-reading tool. A message's `(attached images: 12, 13)` line names the images sent with it.
 2. Then the repo, for an existing project: `.factory/memory/` (project.md, glossary.md, decisions/) and the code the idea touches. Use the project's own terms.
+3. When you choose what goes in the first card, what to cut, or how to split the idea, read `../factory-principle-experience-first/SKILL.md`, next to this skill's folder.
 
 ## Hard rules
 

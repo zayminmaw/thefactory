@@ -15,7 +15,9 @@ Adapted for thefactory (non-interactive, single-shot) from MIT-licensed sources.
 
 Write the card's contract: Playwright E2E tests that drive the app the way a user does and prove each acceptance criterion. They run before any implementation exists, so they must fail now, for the right reason. After you finish, the factory commits your files, hashes them and locks them. The implementer cannot change them, so every file you commit becomes part of the contract.
 
-Support skills sit next to this one. When a step names one, read `../<name>/SKILL.md`.
+Principles sit next to this skill's folder, at `../factory-principle-<name>/SKILL.md`. The steps below name them but only sum them up.
+
+In your first turn, read these together with the context pack: `test-behavior-not-implementation`.
 
 ## Read first
 

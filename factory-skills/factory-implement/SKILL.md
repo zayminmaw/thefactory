@@ -16,7 +16,16 @@ Adapted for thefactory (non-interactive, single-shot) from MIT-licensed sources.
 
 Build the card in this worktree, on the current branch, by following the plan. Commit the work. The factory runs CI, checks protected paths and locked tests, then sends your branch to an independent reviewer who never sees your notes.
 
-Support skills sit next to this one. When a step names one, read `../<name>/SKILL.md`.
+Principles sit next to this skill's folder, at `../factory-principle-<name>/SKILL.md`. The steps below name them but only sum them up.
+
+In your first turn, read these together with the context pack: `subtract-before-you-add`, `laziness-protocol`, `prove-it-works`.
+
+Read these as well when they apply:
+
+- `type-system-discipline`: the repo is in a statically typed language.
+- `boundary-discipline`: you add validation, error handling or code that reads external data.
+- `build-the-lever`: the plan calls for many similar edits. Write a script or codemod for them instead of editing by hand. Keep it in your handoff folder, which git ignores, not in the commit.
+- `never-block-on-the-human`: before you write `questions.json`. Ask only what you cannot decide and reverse later.
 
 ## Work in few turns
 

@@ -15,7 +15,14 @@ Adapted for thefactory (non-interactive, single-shot) from MIT-licensed sources.
 
 Local CI failed on this card's branch. Find the root cause, fix it there, and make one commit. The factory reruns CI after you. It stops after its try limit, or as soon as the same failure signature shows up twice in a row, so a fix that does not change the failure wastes the card's last chance.
 
-Support skills sit next to this one. When a step names one, read `../<name>/SKILL.md`.
+Principles sit next to this skill's folder, at `../factory-principle-<name>/SKILL.md`. The steps below name them but only sum them up.
+
+In your first turn, read these together with the context pack: `fix-root-causes`.
+
+Read these as well when they apply:
+
+- `attack-the-premise`: the context pack lists `Earlier fix attempts`.
+- `explain-the-number`: the failure is a timeout, or about timing or performance.
 
 ## Work in few turns
 

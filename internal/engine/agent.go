@@ -232,6 +232,13 @@ func (e *Engine) runAgentOnce(ctx context.Context, req agentReq, attempt int) (a
 	e.Bus.Publish(bus.Event{Type: "run.updated", ProjectID: req.Project.ID, Data: run})
 	res := agentRes{RunID: run.ID, Backend: bname}
 
+	// Worktrees get their skills when created. Roles that run in the clone
+	// itself (spec check, onboarding, ticket writing) need them linked too.
+	if req.Dir == e.WS.RepoPath(req.Project.Name) {
+		if err := e.WS.LinkSkills(ctx, req.Dir); err != nil {
+			return e.failRun(ctx, run, res, "link skills: "+err.Error())
+		}
+	}
 	runDir := workspace.RunDir(req.Dir, run.ID)
 	rel, _ := filepath.Rel(req.Dir, runDir)
 	imgs, err := e.stageImages(ctx, req, runDir, rel)
@@ -277,7 +284,7 @@ func (e *Engine) runAgentOnce(ctx context.Context, req agentReq, attempt int) (a
 	timer := time.NewTimer(stall)
 	defer timer.Stop()
 	var seq int64
-	stalled, rateLimited := false, false
+	stalled, rateLimited, skillMissing := false, false, false
 	var result *backend.Result
 loop:
 	for {
@@ -300,8 +307,11 @@ loop:
 				if ev.Model != "" {
 					run.Model = ev.Model
 				}
+				// Without its skill the role improvises from the context
+				// pack alone: stop rather than accept that output.
 				if len(ev.Skills) > 0 && !slices.Contains(ev.Skills, def.Skill) {
-					e.Log.Warn("skill not loaded", "skill", def.Skill, "run", run.ID)
+					skillMissing = true
+					cancel()
 				}
 			case backend.EvRateLimit:
 				until := time.Now().Add(5 * time.Minute)
@@ -334,6 +344,11 @@ loop:
 	case stalled:
 		run.Status = "stalled"
 		run.Error = "no events for " + stall.String()
+	case skillMissing:
+		run.Status = "failed"
+		run.Error = "the CLI did not load the " + def.Skill + " skill from " + req.Dir
+		res.Result.OK = false
+		res.Result.Error = run.Error
 	case result.Cancelled:
 		run.Status = "cancelled"
 	case result.OK:

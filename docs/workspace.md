@@ -31,6 +31,8 @@ Your plan (link `factory-skills/` into `.claude/skills/`) works, with three addi
 
 Use **symlinks, not copies**. `/opt/factory/factory-skills` is part of the image and read-only, so an agent cannot edit the factory's skills. A project can override a factory skill by adding `.factory/skills/factory-<name>/`; the workspace manager links the override instead.
 
+Card worktrees get the links when they are created. The roles that run in the clone itself (Spec Checker, Onboarding, Ticket Writer) get them linked into `repo/` before each run. The CLI lists the skills it loaded when it starts. If the role's skill is missing from that list, the run fails with a message saying so, rather than going on with only the context pack.
+
 Skill layout in the factory repo:
 
 ```
@@ -50,6 +52,8 @@ factory-skills/
 ```
 
 The role skills adapt [mattpocock/skills](https://github.com/mattpocock/skills) and pstack ([cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack), Lauren Tan) into non-interactive, single-shot versions; both are MIT, credited in `THIRD_PARTY_NOTICES.md`. Read-only roles return questions in their JSON output; edit roles write `.factory/run/<run-id>/questions.json`.
+
+The principles set `disable-model-invocation`, so agents never load them as skills. Each role skill lists the principles to read with the Read tool, either in the first turn or when a stated condition applies. The role's steps only sum them up. `guard-the-context-window` is linked but no role reads it, because roles have no subagents to hand bulk work to.
 
 Each `SKILL.md` has `name` and `description` frontmatter, which both CLIs require or recommend. Claude-only fields (`allowed-tools`, `context: fork`) are ignored by Codex, so tool limits are set by the adapter's command line, not the skill.
 

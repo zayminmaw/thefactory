@@ -15,7 +15,9 @@ Adapted for thefactory (non-interactive, single-shot) from MIT-licensed sources.
 
 You did not write this change, and you have not seen how it was written. Try to break it. Judge it against the card's acceptance criteria and the repo's standards, and return a verdict. A failed review sends the branch back to the implementer with your findings, so every finding must be specific enough to act on.
 
-Support skills sit next to this one. When a step names one, read `../<name>/SKILL.md`.
+Principles sit next to this skill's folder, at `../factory-principle-<name>/SKILL.md`. The steps below name them but only sum them up.
+
+In your first turn, read these together with the context pack: `test-behavior-not-implementation`, `minimize-reader-load`.
 
 ## Work in few turns
 
