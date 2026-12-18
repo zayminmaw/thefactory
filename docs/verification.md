@@ -17,7 +17,7 @@ Verification is the factory's sensor: automation can only be trusted as far as t
 
 ## Verifying
 
-1. Rebase the branch on the latest default branch. On conflict, the Implementer gets one try to resolve it; otherwise Needs you. Resolved conflicts are new code nobody reviewed, so the card then goes back to Review, and Verifying starts again after it.
+1. Rebase the branch on the latest default branch. A conflict only in `CHANGELOG.md` is settled by fixed code, keeping the default branch's version: every card adds an entry there, so two cards in flight conflict on it once one merges, and step 5 writes this card's entry again. On any other conflict the Implementer gets one try to resolve it; otherwise Needs you. Resolved conflicts are new code nobody reviewed, so the card then goes back to Review, and Verifying starts again after it.
 2. Full CI suite.
 3. **Preview.** Start the app's services (`run.services`, or else `preview.start`; see [data-model.md](data-model.md#factoryfactoryyaml-per-project-in-git)) on free ports from a pool (default 4100–4199), each after the one before is ready. The board shows the link; the preview stays up while the card waits in Needs you.
 4. **Playwright.** Run the Test Author's E2E tests (or the holdout set) against the preview, then a smoke suite (`preview.smoke`: pages load, no console errors, key routes return 200). The HTML report, traces and screenshots are saved and shown on the card.

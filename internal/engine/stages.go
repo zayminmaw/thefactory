@@ -1095,7 +1095,7 @@ func (e *Engine) rebase(ctx context.Context, se *stageEnv, gen int64) (resolved 
 		return false, nil
 	}
 	base := se.base()
-	if _, err := e.Runner.Git(ctx, se.wt, "rebase", "-q", base); err == nil {
+	if _, err := e.Runner.Git(ctx, se.wt, "rebase", "-q", base); err == nil || e.settleChangelogConflicts(ctx, se.wt) {
 		return false, nil
 	}
 	e.Runner.Git(ctx, se.wt, "rebase", "--abort")
@@ -1203,6 +1203,50 @@ func (e *Engine) stageVerifying(ctx context.Context, cardID, gen int64) error {
 		}
 		return e.escalateOrSkip(ctx, c, p, "push_approval", board.Done, c.RiskTier+"-risk change ready to push", map[string]any{"tier": c.RiskTier, "preview_port": c.PreviewPort})
 	})
+}
+
+// settleChangelogConflicts finishes a stopped rebase whose only conflicts
+// are in CHANGELOG.md, by keeping the default branch's version: every card
+// adds an entry there, so any two cards in flight conflict on it once one
+// merges, and Verifying's release step writes this card's entry again after
+// the rebase. It reports whether the rebase finished; on any other conflict
+// it leaves the rebase stopped for the caller.
+func (e *Engine) settleChangelogConflicts(ctx context.Context, wt string) bool {
+	git := func(args ...string) error {
+		_, err := e.Runner.Git(ctx, wt, append([]string{"-c", "core.editor=true", "-c", "user.name=" + gitx.UserName, "-c", "user.email=" + gitx.UserEmail}, args...)...)
+		return err
+	}
+	for range 100 { // one round per replayed commit at most
+		if git("rev-parse", "-q", "--verify", "REBASE_HEAD") != nil {
+			return false // not stopped on a commit
+		}
+		out, err := e.Runner.Git(ctx, wt, "diff", "--name-only", "--diff-filter=U")
+		if err != nil {
+			return false
+		}
+		step := "--continue"
+		switch strings.TrimSpace(out) {
+		case "CHANGELOG.md":
+			// During a rebase "ours" is the branch being rebased onto.
+			if git("checkout", "--ours", "--", "CHANGELOG.md") != nil || git("add", "--", "CHANGELOG.md") != nil {
+				return false
+			}
+			if git("diff", "--cached", "--quiet") == nil {
+				step = "--skip" // the commit only touched the changelog: now empty
+			}
+		case "":
+			if git("diff", "--cached", "--quiet") != nil {
+				return false
+			}
+			step = "--skip" // stopped on a commit that became empty
+		default:
+			return false
+		}
+		if git("rebase", step) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // runE2E runs the E2E command. passed/why report the tests; err means the
