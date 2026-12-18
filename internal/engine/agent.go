@@ -232,13 +232,6 @@ func (e *Engine) runAgentOnce(ctx context.Context, req agentReq, attempt int) (a
 	e.Bus.Publish(bus.Event{Type: "run.updated", ProjectID: req.Project.ID, Data: run})
 	res := agentRes{RunID: run.ID, Backend: bname}
 
-	// Worktrees get their skills when created. Roles that run in the clone
-	// itself (spec check, onboarding, ticket writing) need them linked too.
-	if req.Dir == e.WS.RepoPath(req.Project.Name) {
-		if err := e.WS.LinkSkills(ctx, req.Dir); err != nil {
-			return e.failRun(ctx, run, res, "link skills: "+err.Error())
-		}
-	}
 	runDir := workspace.RunDir(req.Dir, run.ID)
 	rel, _ := filepath.Rel(req.Dir, runDir)
 	imgs, err := e.stageImages(ctx, req, runDir, rel)
@@ -284,7 +277,7 @@ func (e *Engine) runAgentOnce(ctx context.Context, req agentReq, attempt int) (a
 	timer := time.NewTimer(stall)
 	defer timer.Stop()
 	var seq int64
-	stalled, rateLimited, skillMissing := false, false, false
+	var stalled, rateLimited, skillMissing bool
 	var result *backend.Result
 loop:
 	for {
@@ -347,8 +340,6 @@ loop:
 	case skillMissing:
 		run.Status = "failed"
 		run.Error = "the CLI did not load the " + def.Skill + " skill from " + req.Dir
-		res.Result.OK = false
-		res.Result.Error = run.Error
 	case result.Cancelled:
 		run.Status = "cancelled"
 	case result.OK:
@@ -361,8 +352,10 @@ loop:
 	if result.OK && len(def.Schema) > 0 && !json.Valid(result.Structured) {
 		run.Status = "failed"
 		run.Error = "invalid structured output"
-		res.Result.OK = false
-		res.Result.Error = run.Error
+	}
+	// A run can fail here although the CLI reported OK: callers go by res.
+	if run.Status == "failed" {
+		res.Result.OK, res.Result.Error = false, run.Error
 	}
 	if err := e.Store.FinishRun(context.Background(), run); err != nil {
 		e.Log.Error("finish run: the run stays marked running", "run", run.ID, "err", err)
@@ -395,8 +388,6 @@ loop:
 	if ctx.Err() != nil {
 		return res, false, ctx.Err()
 	}
-	// res.Result, not result: a missing skill or invalid output fails a run
-	// the CLI itself reported as OK.
 	if !res.Result.OK && rateLimited {
 		return res, false, ErrRateLimited
 	}

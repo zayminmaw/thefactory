@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -276,33 +275,13 @@ func (r *Runner) MkdirAll(ctx context.Context, path string) error {
 	return r.check(r.Run(ctx, "/", nil, time.Minute, nil, "mkdir", "-p", path))
 }
 
-var symlinkSeq atomic.Int64
-
-// Symlink creates (or replaces) a symlink as the agent user. It builds the
-// link under a temporary name and renames it into place, so a reader never
-// finds the link missing and two callers cannot trip over each other.
+// Symlink creates (or replaces) a symlink as the agent user.
 func (r *Runner) Symlink(ctx context.Context, target, link string) error {
-	tmp := fmt.Sprintf("%s.%d.tmp", link, symlinkSeq.Add(1))
 	if !r.Sandboxed() {
-		os.Remove(tmp)
-		if err := os.Symlink(target, tmp); err != nil {
-			return err
-		}
-		if err := os.Rename(tmp, link); err != nil {
-			os.Remove(tmp)
-			return err
-		}
-		return nil
+		os.Remove(link)
+		return os.Symlink(target, link)
 	}
-	if err := r.check(r.Run(ctx, "/", nil, time.Minute, nil, "ln", "-sfn", target, tmp)); err != nil {
-		return err
-	}
-	// -T: replace link itself, never move tmp into the directory it points at.
-	if err := r.check(r.Run(ctx, "/", nil, time.Minute, nil, "mv", "-fT", tmp, link)); err != nil {
-		r.Run(ctx, "/", nil, time.Minute, nil, "rm", "-f", tmp)
-		return err
-	}
-	return nil
+	return r.check(r.Run(ctx, "/", nil, time.Minute, nil, "ln", "-sfn", target, link))
 }
 
 // RemoveAll deletes a path as the agent user.

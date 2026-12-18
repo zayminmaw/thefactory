@@ -232,8 +232,7 @@ func (m *Manager) LinkSkills(ctx context.Context, wt string) error {
 			if fi, err := os.Stat(filepath.Join(wt, ".factory", "skills", s, "SKILL.md")); err == nil && fi.Mode().IsRegular() {
 				target = filepath.Join(wt, ".factory", "skills", s)
 			}
-			// Runs in the clone link before every run, possibly side by
-			// side: leave a link that is already right alone.
+			// The clone is relinked on every sync: leave correct links alone.
 			link := filepath.Join(wt, dir, s)
 			if cur, err := os.Readlink(link); err == nil && cur == target {
 				continue
